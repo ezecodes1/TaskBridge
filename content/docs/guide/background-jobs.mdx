@@ -1,0 +1,73 @@
+---
+title: Background Jobs and Reconciliation
+description: BullMQ queues, retry behavior, reconciliation, and operational checks in the OFFER-HUB Orchestrator.
+order: 29
+section: Guides
+---
+
+The API process runs the Orchestrator's BullMQ processors. Redis stores the queue state. PostgreSQL remains the source of truth for orders, balances, payouts, escrows, and audit records.
+
+## Queues
+
+| Queue | Purpose |
+| --- | --- |
+| `webhooks` | Process inbound provider webhooks from Trustless Work and BlindPay |
+| `reconciliation` | Re-check escrow and payout state against providers |
+| `notifications` | Deliver outbound notifications |
+| `dead-letter-queue` | Keep jobs that exhausted their retries for inspection or manual retry |
+
+Jobs use retries with backoff. A job that still fails moves to the dead-letter queue so it can be inspected without losing its audit context.
+
+## Webhooks
+
+Inbound webhooks drive escrow and payout state changes:
+
+- **Trustless Work** sends escrow events. Verify signatures with `TRUSTLESS_WEBHOOK_SECRET`.
+- **BlindPay** sends payout events. Register the Orchestrator's webhook in your BlindPay dashboard.
+
+Webhook handlers are idempotent: a duplicate delivery does not apply the same state change twice.
+
+## Reconciliation
+
+Reconciliation jobs re-check provider state so a missed webhook does not leave an order or payout out of sync:
+
+- **Escrow reconciliation** re-checks Trustless Work contract state for open escrows.
+- **Payout reconciliation** re-checks BlindPay payout state for payouts in progress.
+
+Use the [event stream](/docs/api-reference/events) and the order and payout endpoints for current state.
+
+## Stellar RPC
+
+The Orchestrator uses **Stellar RPC** for chain reads. Select the network with `STELLAR_NETWORK` (`testnet` or `mainnet`). See [Configuration](/docs/configuration) for the network variables.
+
+## Inspecting failed jobs
+
+For a direct Redis check in a Docker deployment:
+
+```bash
+# Queue keys
+docker compose exec redis redis-cli keys "bull:*"
+
+# Waiting jobs in a queue
+docker compose exec redis redis-cli llen "bull:webhooks:wait"
+
+# Failed jobs in a queue (inspect the JSON before retrying)
+docker compose exec redis redis-cli lrange "bull:reconciliation:failed" 0 20
+```
+
+Dead-letter jobs are not processed automatically. Inspect the original queue, job name, payload, error, and attempt count, fix the provider or data problem, then retry deliberately. Do not delete a failed job before you preserve its audit context.
+
+<Callout type="warning">
+  A failed webhook handler leaves no trace of the event, so the provider can redeliver it after the problem is fixed. Always check the current order or payout state before retrying a write.
+</Callout>
+
+## Configuration
+
+Background jobs read their settings from the environment. After you change environment variables, restart the API so queue schedules and workers start with the new configuration. See [Configuration](/docs/configuration).
+
+## Related documentation
+
+- [Configuration](/docs/configuration) — Runtime environment variables
+- [Self-Hosting](/docs/guide/self-hosting) — Redis, Docker, and production operations
+- [Orchestrator](/docs/guide/orchestrator) — Payment flow and state changes
+- [Webhooks](/docs/api-reference/webhooks) — Provider event delivery and duplicate handling

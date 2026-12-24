@@ -1,0 +1,168 @@
+---
+title: Configuration
+description: Environment variable reference for the self-hosted OFFER-HUB Orchestrator and this documentation site.
+order: 3
+section: Getting Started
+---
+
+This page lists the environment variables used by the **OFFER-HUB Orchestrator** and by this **documentation site**. Values are placeholders only. Replace them in your own environment.
+
+<Callout type="note">
+  The Orchestrator is a self-hosted payments backend. This documentation site is a separate Next.js application. Their environment variables are independent.
+</Callout>
+
+## OFFER-HUB Orchestrator
+
+Copy the example file in the starter shell before editing:
+
+<CommandLine>cp .env.example .env</CommandLine>
+
+### Server and infrastructure
+
+| Variable | Required | Placeholder | Effect |
+| --- | --- | --- | --- |
+| `NODE_ENV` | No | `production` | Runtime environment: `development`, `test`, `staging`, or `production`. |
+| `PORT` | No | `4000` | HTTP port the API listens on. |
+| `DATABASE_URL` | Yes | `your-postgres-connection-string` | PostgreSQL connection string for runtime queries. |
+| `DIRECT_URL` | Yes | `your-direct-postgres-connection-string` | PostgreSQL direct connection string for migrations. |
+| `REDIS_URL` | No | `your-redis-connection-string` | Redis connection string for rate limiting, idempotency, and background job queues. |
+
+<Callout type="warning">
+  When you use a connection pooler, set `DATABASE_URL` to the pooled URL and `DIRECT_URL` to the direct URL. Migrations need a direct connection.
+</Callout>
+
+### Authentication
+
+| Variable | Required | Placeholder | Effect |
+| --- | --- | --- | --- |
+| `OFFERHUB_MASTER_KEY` | No | `your-master-key` | Operator key used once to create the first API key with the `support` scope. |
+| `OFFERHUB_JWT_SECRET` | Yes in production | `your-jwt-secret` | Secret that signs credentials, including 1-hour `ohk_tok_...` tokens and 7-day user session JWTs. |
+
+<Callout type="danger">
+  Set `OFFERHUB_JWT_SECRET` to a strong, unique value in production. Never use a default or public value.
+</Callout>
+
+### Trustless Work (escrow)
+
+| Variable | Required | Placeholder | Effect |
+| --- | --- | --- | --- |
+| `TRUSTLESS_API_KEY` | Yes | `your-trustless-api-key` | Trustless Work API key for Soroban escrow operations. |
+| `TRUSTLESS_WEBHOOK_SECRET` | Yes | `your-trustless-webhook-secret` | Secret used to verify inbound Trustless Work webhook signatures. |
+| `TRUSTLESS_API_URL` | No | `https://your-trustless-api-url.example.com` | Base URL for Trustless Work API calls. Match it to the network you select. |
+
+### Stellar network
+
+The Orchestrator uses **Stellar RPC** to read chain state. Select the network with `STELLAR_NETWORK`.
+
+| Variable | Required | Placeholder | Effect |
+| --- | --- | --- | --- |
+| `STELLAR_NETWORK` | No | `testnet` | Stellar network: `testnet` for the public sandbox or `mainnet` for live payments. |
+| `STELLAR_USDC_ASSET_CODE` | No | `USDC` | USDC asset code on Stellar. |
+| `STELLAR_USDC_ISSUER` | Yes | `your-usdc-issuer` | USDC issuer address for the selected network. Set it explicitly for mainnet. |
+
+<Callout type="note">
+  The mainnet deployment is live. The testnet network is the public sandbox for development and testing.
+</Callout>
+
+### BlindPay (off-ramp)
+
+Bank payouts use BlindPay and cover exactly 4 corridors: Brazil (`BR`), Mexico (`MX`), Argentina (`AR`), and Colombia (`CO`). Configure your BlindPay credentials and webhook destination for your own deployment in your secrets manager, and register the Orchestrator's webhook in your BlindPay dashboard.
+
+## API key bootstrap
+
+1. Set `OFFERHUB_MASTER_KEY=your-master-key` for the first boot.
+2. Use the master key once to create the first API key with the `support` scope:
+
+   ```bash
+   curl -X POST "http://localhost:4000/api/v1/auth/api-keys" \
+     -H "Authorization: Bearer your-master-key" \
+     -H "Content-Type: application/json" \
+     -d '{"name": "Bootstrap support key", "scopes": ["support"]}'
+   ```
+
+3. Use the support-scoped key to create `read` and `write` keys for your marketplace backend:
+
+   ```bash
+   curl -X POST "http://localhost:4000/api/v1/auth/api-keys" \
+     -H "Authorization: Bearer ohk_live_your_support_key" \
+     -H "Content-Type: application/json" \
+     -d '{"name": "Marketplace backend", "scopes": ["read", "write"]}'
+   ```
+
+4. Keep the master key out of application code. Store `data.key` from each response in a secrets manager.
+
+<Callout type="tip">
+  API keys use the format `ohk_live_...` and carry the scopes `read`, `write`, and `support`. Exchange a key for a 1-hour `ohk_tok_...` token with `POST /api/v1/auth/api-keys/{id}/token`. User sessions use a 7-day JWT from email/password or wallet sign-in — both return the same JWT.
+</Callout>
+
+### Complete `.env` template
+
+Use placeholders only. Never commit a filled `.env` file.
+
+```env
+# Server
+NODE_ENV=production
+PORT=4000
+
+# Database
+DATABASE_URL=your-postgres-connection-string
+DIRECT_URL=your-direct-postgres-connection-string
+
+# Redis
+REDIS_URL=your-redis-connection-string
+
+# Authentication
+OFFERHUB_MASTER_KEY=your-master-key
+OFFERHUB_JWT_SECRET=your-jwt-secret
+
+# Trustless Work
+TRUSTLESS_API_KEY=your-trustless-api-key
+TRUSTLESS_WEBHOOK_SECRET=your-trustless-webhook-secret
+TRUSTLESS_API_URL=https://your-trustless-api-url.example.com
+
+# Stellar
+STELLAR_NETWORK=testnet
+STELLAR_USDC_ASSET_CODE=USDC
+STELLAR_USDC_ISSUER=your-usdc-issuer
+```
+
+## Production readiness checklist
+
+| Item | What to verify |
+| --- | --- |
+| `NODE_ENV=production` | Production mode is enabled. |
+| `OFFERHUB_JWT_SECRET` | Strong, unique secret; no default value. |
+| `DATABASE_URL` and `DIRECT_URL` | Both set; direct URL bypasses any pooler for migrations. |
+| `REDIS_URL` | Points to a production Redis instance. |
+| `STELLAR_NETWORK` | `mainnet` for production; `testnet` only for sandbox testing. |
+| `STELLAR_USDC_ISSUER` | Explicit USDC issuer for the selected network. |
+| `TRUSTLESS_API_KEY` and `TRUSTLESS_WEBHOOK_SECRET` | Set and registered with Trustless Work. |
+| BlindPay webhook | Registered in your BlindPay dashboard. |
+| `.env` | Not committed to version control. |
+
+## Documentation site variables
+
+This Next.js documentation site has its own variables. They do not configure the Orchestrator.
+
+| Variable | Required | Placeholder | Effect |
+| --- | --- | --- | --- |
+| `NODE_ENV` | No | `production` | Controls security headers and production behavior. |
+| `NEXT_PUBLIC_SITE_URL` | No | `https://your-docs-site.example.com` | Canonical URL and CORS origin for the docs site. |
+| `NEXT_PUBLIC_SUPABASE_URL` | No | `your-supabase-url` | Supabase project URL for site forms. |
+| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | No | `your-supabase-anon-key` | Public Supabase anonymous key. Never put secrets in a `NEXT_PUBLIC_*` variable. |
+| `SUPABASE_SERVICE_ROLE_KEY` | No | `your-supabase-service-role-key` | Server-only key for data-rights routes. |
+| `RESEND_API_KEY` | No | `your-resend-api-key` | Server-only key for confirmation emails. |
+| `MAIL_FROM` | No | `OFFER-HUB <privacy@your-domain.example>` | Sender address for confirmation emails. |
+| `NEXT_PUBLIC_API_BASE_URL` | No | `http://localhost:4000/api/v1` | Base URL for the interactive API explorer. |
+| `NEXT_PUBLIC_API_URL` | No | `http://localhost:4000` | Added to the content security policy connect allowlist. |
+
+<Callout type="danger">
+  `NEXT_PUBLIC_*` values are embedded into the browser bundle at build time. Never put secrets in them.
+</Callout>
+
+## Next Steps
+
+- [Installation](/docs/installation) — Run the starter shell locally
+- [Getting Started](/docs/getting-started) — Product overview and first steps
+- [Self-Hosting](/docs/guide/self-hosting) — Deploy and operate the Orchestrator
+- [API Reference](/docs/api-reference/overview) — REST API documentation

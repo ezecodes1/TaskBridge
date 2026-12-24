@@ -1,0 +1,195 @@
+---
+title: SDK Errors
+description: Error hierarchy for @offerhub/sdk 3.0.0 — OfferHubError, typed subclasses, mapping to Orchestrator error codes, and retry behavior.
+order: 36
+section: SDK
+---
+
+Every failure raised by `@offerhub/sdk` extends the base `OfferHubError`. Catch a specific subclass to branch on business failures versus infrastructure failures versus developer mistakes.
+
+## Class hierarchy
+
+<MermaidDiagram chart={`
+classDiagram
+    direction TB
+    class Error
+    class OfferHubError {
+      +string message
+      +string code
+      +number statusCode
+      +unknown response
+    }
+    class AuthenticationError
+    class AuthorizationError
+    class NotFoundError
+    class ValidationError
+    class InsufficientFundsError
+    class InvalidTransitionError
+    class IdempotencyError
+    class ProviderError
+    class RateLimitError
+    class NetworkError
+
+    Error <|-- OfferHubError
+    OfferHubError <|-- AuthenticationError
+    OfferHubError <|-- AuthorizationError
+    OfferHubError <|-- NotFoundError
+    OfferHubError <|-- ValidationError
+    OfferHubError <|-- InsufficientFundsError
+    OfferHubError <|-- InvalidTransitionError
+    OfferHubError <|-- IdempotencyError
+    OfferHubError <|-- ProviderError
+    OfferHubError <|-- RateLimitError
+    OfferHubError <|-- NetworkError
+`} />
+
+## Base class: `OfferHubError`
+
+| Member | Type | Description |
+| --- | --- | --- |
+| `message` | `string` | Human-readable description returned by the API |
+| `code` | `string` | Machine code from the error envelope, for example `VALIDATION_ERROR` |
+| `statusCode` | `number` | HTTP status of the response, or `0` for network-level failures |
+| `response` | `unknown` | Raw response body |
+
+```typescript
+import { OfferHubError } from "@offerhub/sdk";
+
+try {
+  await sdk.orders.get("ord_your_order_id");
+} catch (error) {
+  if (error instanceof OfferHubError) {
+    console.error(error.code, error.statusCode, error.message);
+  }
+}
+```
+
+## Error catalog
+
+The Orchestrator returns errors in the envelope `{ error: { code, message, details? } }`. The SDK maps `code`, `message`, and `details` onto the thrown instance and classifies it by HTTP status and code.
+
+| SDK class | HTTP | Server codes | When it fires | Auto-retry? |
+| --- | --- | --- | --- | --- |
+| `AuthenticationError` | 401 | `UNAUTHORIZED`, `TOKEN_EXPIRED` | Missing, invalid, or expired API key, token, or session JWT | No |
+| `AuthorizationError` | 403 | `INSUFFICIENT_SCOPE` | Valid credential, but it lacks the required scope | No |
+| `NotFoundError` | 404 | `USER_NOT_FOUND`, `ORDER_NOT_FOUND`, `ESCROW_NOT_FOUND`, `DISPUTE_NOT_FOUND` | Resource ID does not exist | No |
+| `ValidationError` | 400 | `VALIDATION_ERROR`, `INVALID_REQUEST` | Payload failed validation | No |
+| `InsufficientFundsError` | 422 | `INSUFFICIENT_FUNDS` | Balance cannot cover the operation | No |
+| `InvalidTransitionError` | 409 | `INVALID_STATE` | The order, escrow, dispute, or payout state does not allow the action | No |
+| `IdempotencyError` | 409 | `IDEMPOTENCY_KEY_REUSED`, `IDEMPOTENCY_KEY_IN_PROGRESS` | The same `Idempotency-Key` was used with a different body, or the first request is still running | No |
+| `ProviderError` | 502 / 504 | `PROVIDER_ERROR`, `PROVIDER_TIMEOUT`, `PROVIDER_UNAVAILABLE` | Stellar RPC, Trustless Work, or BlindPay failed or timed out | Yes |
+| `RateLimitError` | 429 | `RATE_LIMITED`, `RATE_LIMIT_EXCEEDED` | Request limit exceeded | Yes |
+| `NetworkError` | none | none | No HTTP response was received (DNS, TCP, TLS, timeout) | Yes |
+
+<Callout type="note">
+  `NetworkError` has no HTTP status because the request never reached the Orchestrator. Check `error.cause` for the underlying error.
+</Callout>
+
+## Class-specific properties
+
+### `ValidationError`
+
+| Member | Type | Description |
+| --- | --- | --- |
+| `errors` | `Array<{ field: string; message: string }>` | Field-level validation failures |
+
+```typescript
+if (error instanceof ValidationError) {
+  for (const fieldError of error.errors) {
+    console.error(fieldError.field, fieldError.message);
+  }
+}
+```
+
+### `InsufficientFundsError`
+
+| Member | Type | Description |
+| --- | --- | --- |
+| `required` | `string` | Amount needed for the operation, for example `"100.00"` |
+| `available` | `string` | Available balance at the time of the attempt |
+
+```typescript
+if (error instanceof InsufficientFundsError) {
+  console.error(`Need ${error.required}, have ${error.available}`);
+}
+```
+
+## Handling pattern
+
+Branch from the most specific class to the base class:
+
+```typescript
+import {
+  OfferHubSDK,
+  OfferHubError,
+  ValidationError,
+  NotFoundError,
+  InsufficientFundsError,
+  InvalidTransitionError,
+  IdempotencyError,
+  ProviderError,
+  RateLimitError,
+  NetworkError,
+} from "@offerhub/sdk";
+
+const sdk = new OfferHubSDK({
+  apiKey: process.env.OFFERHUB_API_KEY!,
+});
+
+try {
+  await sdk.orders.get("ord_your_order_id");
+} catch (error) {
+  if (error instanceof InsufficientFundsError) {
+    return { ok: false, reason: "INSUFFICIENT_BALANCE" };
+  }
+  if (error instanceof NotFoundError) {
+    return { ok: false, reason: "ORDER_MISSING" };
+  }
+  if (error instanceof InvalidTransitionError) {
+    return { ok: false, reason: "WRONG_STATE" };
+  }
+  if (error instanceof ValidationError) {
+    return { ok: false, reason: "INVALID_INPUT", fields: error.errors };
+  }
+  if (error instanceof IdempotencyError) {
+    throw error;
+  }
+  if (
+    error instanceof RateLimitError ||
+    error instanceof ProviderError ||
+    error instanceof NetworkError
+  ) {
+    return { ok: false, reason: "TRANSIENT" };
+  }
+  if (error instanceof OfferHubError) {
+    return { ok: false, reason: error.code };
+  }
+  throw error;
+}
+```
+
+## Retry behavior
+
+The SDK retries `ProviderError`, `RateLimitError`, and `NetworkError` with backoff. It does not retry authentication, authorization, validation, state, funds, or idempotency errors.
+
+Set `retryAttempts: 0` on the client to disable retries for a call:
+
+```typescript
+const strict = new OfferHubSDK({
+  apiKey: process.env.OFFERHUB_API_KEY!,
+  retryAttempts: 0,
+});
+```
+
+For writes, retry with the same `Idempotency-Key` on the supported endpoints:
+
+- `POST /orders`
+- `POST /orders/:id/escrow/submit`
+- `POST /orders/:orderId/payout/submit`
+
+## Related
+
+- [Troubleshooting](/docs/guide/troubleshooting) — Common failures and fixes
+- [API Error Codes](/docs/api-reference/errors) — Server error code catalog
+- [SDK Configuration](/docs/sdk/configuration) — `OfferHubSDKConfig` and idempotency helpers
+- [SDK Quick Start](/docs/sdk/quick-start) — Credentials and resources

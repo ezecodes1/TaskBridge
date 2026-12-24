@@ -1,0 +1,87 @@
+﻿---
+title: Authentication & Scopes
+description: Credential types, hybrid user sign-in, and scope model for the OFFER-HUB Orchestrator.
+order: 50
+section: API Reference
+---
+
+OFFER-HUB Orchestrator uses two credential kinds: an **API key** for server-to-server marketplace integration, and a **user session** (JWT) for signed-in marketplace users. Both are sent as Bearer tokens.
+
+```http
+Authorization: Bearer <credential>
+```
+
+## Credential types
+
+| Credential | Where it lives | Used by | Lifetime | Format / notes |
+| --- | --- | --- | --- | --- |
+| API key | Your marketplace backend only | Server-to-server API calls. Exchanged for a short-lived token before calling business endpoints. | Long-lived until rotated/revoked | `ohk_live_...`. Scopes: `read`, `write`, `support`. Never expose to clients and never send to business endpoints. |
+| Short-lived API token | Your marketplace backend or a trusted server-side session | Business endpoints that require an API-key context | 1 hour | `ohk_tok_...`. Minted with `POST /api/v1/auth/api-keys/:id/token` (`write` scope). The SDK caches and re-mints it automatically. |
+| User session | The signed-in user's client session | Orders, escrow, resolution, disputes, wallet, payouts, bank accounts, and KYC | 7 days | JWT returned by wallet sign-in or email/password sign-in (same session JWT). |
+
+<Callout type="warning">
+  Keep `ohk_live_...` keys on your backend. Exchange them for a one-hour `ohk_tok_...` token before calling business endpoints. Never embed API keys in browser or mobile code.
+</Callout>
+
+## API key scopes
+
+API keys and short-lived API tokens carry scopes. Endpoints enforce scopes with server-side guards.
+
+| Scope | Description | Typical use |
+| --- | --- | --- |
+| `read` | Read access to resources. | Read-only server integrations. |
+| `write` | Write access to resources. | Creating users, minting short-lived tokens, and other write operations. |
+| `support` | Support and management access. | Listing API keys and other support-scoped operations. |
+
+The bootstrap master key used by a self-hoster to create the first API key is documented in the [Self-Hosting guide](/docs/guide/self-hosting). It is not an API key and is not used by marketplace integrations.
+
+## User sessions (hybrid auth)
+
+A user can sign in two ways. Both produce the **same session JWT** (valid for 7 days).
+
+- **Wallet sign-in:** the user proves wallet ownership by signing a server-issued challenge message in their Stellar wallet. `POST /api/v1/auth/wallet/challenge` returns the message; `POST /api/v1/auth/wallet/verify` verifies the signature and returns the session JWT.
+- **Email/password sign-in:** `POST /api/v1/auth/register` and `POST /api/v1/auth/login` return the same kind of session JWT. Email verification and password recovery endpoints are public; password change and verification-send require an authenticated user session.
+
+OAuth sign-in is also supported (`/api/v1/auth/oauth/*`) and produces the same session JWT.
+
+<MermaidDiagram
+  caption="Wallet sign-in: challenge, client-side signature, verify, then the same 7-day session JWT"
+  chart={`
+sequenceDiagram
+    participant User as User wallet (Wallets Kit)
+    participant App as Marketplace app
+    participant API as Orchestrator API
+
+    App->>API: POST /api/v1/auth/wallet/challenge (public)
+    API-->>App: challenge message
+    App->>User: request signature
+    User-->>App: signed message
+    App->>API: POST /api/v1/auth/wallet/verify (public)
+    API-->>App: session JWT (7 days)
+  `}
+/>
+
+## API key lifecycle
+
+1. Create an API key with `POST /api/v1/auth/api-keys` (`support` scope). The key value is returned only at creation.
+2. Store the key in your backend secret manager.
+3. Exchange the API key for a one-hour token with `POST /api/v1/auth/api-keys/:id/token` (`write` scope) when calling business endpoints. The SDK caches and re-mints this token.
+4. List keys with `GET /api/v1/auth/api-keys` (`support` scope). Values are never returned after creation.
+5. Inspect the current credential with `GET /api/v1/auth/me`.
+
+See [Auth Endpoints](/docs/api-reference/auth) for the per-endpoint reference.
+
+## Security guidance
+
+- **Server-side only:** never expose `ohk_live_...` keys or master credentials in frontend code, mobile apps, or public repositories.
+- **Least privilege:** grant only the scopes each integration needs (`read`, `write`, `support`).
+- **Short-lived tokens:** use the 1-hour `ohk_tok_...` token for business requests; let the SDK refresh it.
+- **User sessions:** treat the 7-day user JWT as a user credential. Store it securely and clear it on sign-out.
+- **Rotation:** rotate API keys immediately if exposure is suspected.
+
+## Related documentation
+
+- [Auth Endpoints](/docs/api-reference/auth)
+- [Users Endpoints](/docs/api-reference/users)
+- [Wallets Guide](/docs/guide/wallets)
+- [Security Best Practices](/docs/guide/security)

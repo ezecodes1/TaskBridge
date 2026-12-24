@@ -1,0 +1,86 @@
+﻿---
+title: Crypto-Native (Stellar) Guide
+description: Non-custodial Stellar wallet connection and client-side signing model for OFFER-HUB marketplaces.
+order: 28
+section: Guides
+---
+
+OFFER-HUB's crypto-native model is **non-custodial** on Stellar. Marketplaces use Trustless Work escrows in USDC, and users keep control of their own wallets.
+
+## Key facts
+
+- **Network:** Stellar mainnet is live. A public testnet sandbox is available.
+- **Wallet connection:** users connect their own Stellar wallet through [Stellar Wallets Kit](https://stellarwalletskit.dev/).
+- **Supported wallets:** Freighter (now branded **Varial**), Lobstr, xBull.
+- **Signing model:** the server never signs for a user. The Orchestrator prepares unsigned transactions (XDR); users sign client-side in their wallet and submit.
+- **Platform signer:** only the platform signer signs with the platform key.
+- **Escrow asset:** USDC, via Trustless Work Soroban escrows.
+
+## Wallet connection
+
+```typescript
+import { OfferHubSDK } from "@offerhub/sdk";
+
+const sdk = new OfferHubSDK({
+  apiUrl: process.env.OFFERHUB_API_URL!,
+  apiKey: process.env.OFFERHUB_API_KEY!,
+});
+
+// 1) Wallet sign-in (challenge -> sign in wallet -> verify)
+const challenge = await sdk.auth.walletChallenge({
+  // wallet public key (see @offerhub/sdk 3.0.0 types)
+});
+
+// Sign challenge.message with Stellar Wallets Kit (Freighter/Varial, Lobstr, xBull).
+const session = await sdk.auth.walletVerify({
+  // challenge + signature payload (see @offerhub/sdk 3.0.0 types)
+});
+
+// 2) Use the 7-day user session JWT for user-scoped endpoints.
+const userSdk = sdk.asUser(session.token);
+await userSdk.wallet.connect({
+  // wallet connection payload (see @offerhub/sdk 3.0.0 types)
+});
+```
+
+## Client-side signing
+
+When an action needs a user signature, your app receives an unsigned XDR, asks the connected wallet to sign it, then submits the signed transaction.
+
+<MermaidDiagram
+  caption="Prepare unsigned XDR, sign client-side, then submit the signed transaction"
+  chart={`
+sequenceDiagram
+    participant User as User wallet (Wallets Kit)
+    participant App as Marketplace app
+    participant API as Orchestrator API
+    participant Stellar as Stellar network
+
+    App->>API: Create/prepare user action
+    API-->>App: Unsigned XDR
+    App->>User: Sign XDR
+    User-->>App: Signed XDR
+    App->>API: Submit signed XDR
+    API->>Stellar: Submit
+    Stellar-->>API: Confirmed
+    API-->>App: Result
+  `}
+/>
+
+## Sandbox-only behavior
+
+<Callout type="warning" title="Testnet sandbox only">
+  Invisible wallets and "Claim your wallet" (`POST /api/v1/wallet/claim`, 90-day window) apply only to the testnet sandbox. Mainnet uses user-owned wallets only.
+</Callout>
+
+## Mainnet notes
+
+- Mainnet is live; testnet is available as a public sandbox.
+- Use Stellar RPC (not Horizon) in production integrations.
+- Verify wallet readiness before requesting signatures (`GET /api/v1/wallet/readiness`).
+
+## Related documentation
+
+- [Wallets Guide](/docs/guide/wallets)
+- [Auth Endpoints](/docs/api-reference/auth)
+- [Security Best Practices](/docs/guide/security)

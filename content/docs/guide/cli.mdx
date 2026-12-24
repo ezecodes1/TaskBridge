@@ -1,0 +1,191 @@
+---
+title: CLI Tool
+description: Install and use @offerhub/cli 1.0.0 to manage OFFER-HUB API keys and configuration from the terminal.
+order: 24
+section: Guides
+---
+
+The `@offerhub/cli` package provides a command-line interface for managing the OFFER-HUB Orchestrator. Its published version on npm is **1.0.0**. Use it to inspect configuration and create API keys from the terminal.
+
+## Installation
+
+```bash
+# Global installation
+npm install -g @offerhub/cli@1.0.0
+
+# Or run directly via npx
+npx @offerhub/cli@1.0.0
+```
+
+The CLI registers a single binary: `offerhub`.
+
+## Configuration
+
+The CLI resolves its connection settings in this priority order:
+
+| Priority | Source | Details |
+| --- | --- | --- |
+| 1 | Environment variables | `OFFERHUB_API_URL` and `OFFERHUB_API_KEY` in the current shell |
+| 2 | `.env` file | `.env` file in the current working directory |
+| 3 | Global config file | `~/.offerhub/config.json` |
+
+### Setting environment variables
+
+```bash
+export OFFERHUB_API_URL=http://localhost:4000
+export OFFERHUB_API_KEY=ohk_live_your_api_key_here
+```
+
+### Global configuration
+
+Save defaults in `~/.offerhub/config.json`:
+
+```json
+{
+  "apiUrl": "http://localhost:4000",
+  "apiKey": "ohk_live_your_api_key_here"
+}
+```
+
+## Commands
+
+### Config commands
+
+#### `offerhub config set`
+
+Set the connection settings interactively or with flags:
+
+```bash
+# Interactive
+offerhub config set
+
+# Non-interactive
+offerhub config set --api-url http://localhost:4000 --api-key ohk_live_your_api_key_here
+```
+
+| Option | Type | Description |
+| --- | --- | --- |
+| `--api-url <url>` | String | Orchestrator API base URL |
+| `--api-key <key>` | String | API key or master key used for setup |
+
+#### `offerhub config show`
+
+Displays the active configuration with the key masked:
+
+<CommandLine>offerhub config show</CommandLine>
+
+### API key management
+
+#### `offerhub keys list`
+
+List API keys stored in the Orchestrator database:
+
+```bash
+offerhub keys list
+```
+
+| Option | Description | API availability |
+| --- | --- | --- |
+| `-u, --user-id <userId>` | Filter keys by user ID | **Not supported in API**. The API key list endpoint accepts pagination only (`limit`, `cursor`). API keys are marketplace-level credentials, not per-user keys. |
+
+#### `offerhub keys create`
+
+Create a new API key. Runs interactively when flags are omitted:
+
+```bash
+# Interactive
+offerhub keys create
+
+# Non-interactive
+offerhub keys create --scopes read,write --name "Marketplace backend"
+```
+
+| Option | Description | API availability |
+| --- | --- | --- |
+| `-s, --scopes <scopes>` | Comma-separated scopes: `read`, `write`, `support` | **Supported**. The Orchestrator enforces scopes with its scope guard. |
+| `-n, --name <name>` | Key label | **Supported**. Stored with the key. |
+| `-u, --user-id <userId>` | User ID for the key | **Not supported in API**. The API creates marketplace-level keys with `name` and `scopes`. |
+
+<Callout type="danger">
+  The plaintext API key (`ohk_live_...`) is shown only once at creation. Copy it immediately and store it in a secrets manager.
+</Callout>
+
+#### `offerhub keys revoke <keyId>` <Badge variant="warning">Unavailable in API</Badge>
+
+The CLI provides a revoke command:
+
+```bash
+offerhub keys revoke key_your_key_id --yes
+```
+
+<Callout type="warning">
+  **Backend route not implemented**: the CLI calls `DELETE /auth/api-keys/:id`. The current Orchestrator API does not expose that route, so the command returns an HTTP 404 error. To revoke a key in current releases, remove or deactivate the key record in PostgreSQL or rotate credentials.
+</Callout>
+
+#### `offerhub keys token <keyId>`
+
+Generate a short-lived token (`ohk_tok_...`) from an existing API key:
+
+```bash
+offerhub keys token key_your_key_id
+```
+
+| Option | Description | Behavior |
+| --- | --- | --- |
+| `-t, --ttl <seconds>` | Requested token lifetime | **Fixed at 1 hour (3600s)**. The backend hardcodes token lifetime to 1 hour, so `--ttl` has no effect. |
+
+Use the token as `Authorization: Bearer ohk_tok_...` for short-lived calls.
+
+<Callout type="note">
+  `@offerhub/cli` is not used for end-user authentication. Users sign in with email/password or a wallet and receive a 7-day session JWT.
+</Callout>
+
+### Maintenance Commands <Badge variant="warning">Unavailable in API</Badge>
+
+The CLI includes these commands:
+
+- `offerhub maintenance enable`
+- `offerhub maintenance disable`
+- `offerhub maintenance status`
+
+<Callout type="warning">
+  **Backend routes not implemented**: these commands target `admin/maintenance/*` routes that do not exist in the current Orchestrator API. They fail with an HTTP 404 route error.
+</Callout>
+
+## Common workflows
+
+### 1. Bootstrap and create a scoped API key
+
+1. In the Orchestrator environment, set `OFFERHUB_MASTER_KEY=your-master-key`.
+2. Create the first API key with the `support` scope:
+
+   ```bash
+   offerhub config set --api-url http://localhost:4000 --api-key your-master-key
+   offerhub keys create --name "Bootstrap support key" --scopes support
+   ```
+
+3. Point the CLI at the new `support` key and create a key for the marketplace backend:
+
+   ```bash
+   offerhub config set --api-url http://localhost:4000 --api-key ohk_live_your_support_key
+   offerhub keys create --name "Marketplace backend" --scopes read,write
+   ```
+
+### 2. Generate a short-lived token
+
+```bash
+offerhub keys token key_your_key_id
+```
+
+Use the returned `ohk_tok_...` token with `Authorization: Bearer ohk_tok_...`.
+
+## Error handling
+
+If configuration is missing, the CLI prints the available configuration methods and suggests `offerhub config set`.
+
+## Next Steps
+
+- [Installation](/docs/installation) — Set up the starter shell and bootstrap API keys
+- [Quick Start](/docs/guide/quick-start) — Make your first authenticated call
+- [Configuration](/docs/configuration) — Environment variable reference
+- [API Reference](/docs/api-reference/overview) — REST API documentation

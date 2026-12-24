@@ -1,0 +1,104 @@
+﻿---
+title: Wallets Guide
+description: How users connect Stellar wallets and sign transactions in the non-custodial OFFER-HUB model.
+order: 23
+section: Guides
+---
+
+OFFER-HUB wallets are **non-custodial**. Users connect their own Stellar wallet, and the Orchestrator never signs on behalf of a user.
+
+<Callout type="note">
+  This guide is for teams running the OFFER-HUB Orchestrator for their own marketplace.
+</Callout>
+
+## Supported wallets
+
+Users connect a Stellar wallet through [Stellar Wallets Kit](https://stellarwalletskit.dev/). Supported wallets:
+
+- **Freighter** (now branded **Varial**)
+- **Lobstr**
+- **xBull**
+
+## Non-custodial signing model
+
+The server never signs for a user. For actions that require a user signature, the Orchestrator prepares an **unsigned transaction (XDR)**, the user signs it client-side in their wallet, and the signed transaction is submitted back to the Orchestrator. Only the platform signer signs with the platform key.
+
+<MermaidDiagram
+  caption="Non-custodial flow: the Orchestrator prepares an unsigned XDR, the user signs client-side, then the signed transaction is submitted"
+  chart={`
+sequenceDiagram
+    participant User as User wallet (Wallets Kit)
+    participant App as Marketplace app
+    participant API as Orchestrator API
+    participant Stellar as Stellar network
+
+    App->>API: Request action that needs user signature
+    API-->>App: Unsigned transaction XDR
+    App->>User: Sign XDR
+    User-->>App: Signed transaction
+    App->>API: Submit signed transaction
+    API->>Stellar: Submit transaction
+    Stellar-->>API: Result
+    API-->>App: Updated resource state
+  `}
+/>
+
+<Callout type="warning">
+  Never ask users for secret keys or seed phrases. Wallet connection and signing happen in the user's wallet via Stellar Wallets Kit.
+</Callout>
+
+## Wallet types
+
+| Type | Description | Availability |
+| --- | --- | --- |
+| `EXTERNAL` | User-owned wallet connected through Stellar Wallets Kit. | Mainnet and testnet sandbox |
+| `INVISIBLE` | Custodial sandbox wallet managed for testing. | **Testnet sandbox only** |
+
+<Callout type="warning" title="Sandbox only">
+  Invisible wallets existed only on testnet. "Claim your wallet" (`POST /api/v1/wallet/claim`) and its 90-day window apply only to the testnet sandbox. Mainnet uses user-owned wallets only.
+</Callout>
+
+## Wallet endpoints (user session JWT)
+
+These endpoints require a signed-in user session JWT (7 days).
+
+| Method | Path | Auth | Description |
+| --- | --- | --- | --- |
+| <Badge variant="success">GET</Badge> | `/api/v1/wallet` | JWT | Get the current user's wallet. |
+| <Badge variant="success">GET</Badge> | `/api/v1/wallet/readiness` | JWT | Check wallet readiness for on-chain actions. |
+| <Badge variant="success">GET</Badge> | `/api/v1/wallet/wallets` | JWT | List connected wallets. |
+| <Badge variant="success">GET</Badge> | `/api/v1/wallet/dashboard` | JWT | Get wallet dashboard data. |
+| <Badge variant="success">GET</Badge> | `/api/v1/wallet/transactions` | JWT | List wallet transactions. |
+| <Badge variant="primary">POST</Badge> | `/api/v1/wallet/connect` | JWT | Connect an external wallet. |
+| <Badge variant="primary">POST</Badge> | `/api/v1/wallet/disconnect` | JWT | Disconnect a wallet. |
+| <Badge variant="primary">POST</Badge> | `/api/v1/wallet/reconnect` | JWT | Reconnect a previously connected wallet. |
+| <Badge variant="primary">POST</Badge> | `/api/v1/wallet/set-primary` | JWT | Set the primary wallet. |
+
+<Callout type="note">
+  Request/response field names for wallet endpoints are defined by `@offerhub/sdk` 3.0.0 (`wallet` resource). Use the SDK types as the source of truth.
+</Callout>
+
+## Using the SDK
+
+```typescript
+import { OfferHubSDK } from "@offerhub/sdk";
+
+const sdk = new OfferHubSDK({
+  apiUrl: process.env.OFFERHUB_API_URL!,
+  apiKey: process.env.OFFERHUB_API_KEY!,
+});
+
+// After wallet challenge/verify, use the 7-day user session JWT.
+const userSdk = sdk.asUser(sessionToken);
+
+const wallet = await userSdk.wallet.get();
+const readiness = await userSdk.wallet.readiness();
+const wallets = await userSdk.wallet.list();
+```
+
+## Next steps
+
+- [Authentication & Scopes](/docs/api-reference/authentication)
+- [Auth Endpoints](/docs/api-reference/auth)
+- [Crypto-Native Guide](/docs/guide/crypto-native)
+- [Security Best Practices](/docs/guide/security)

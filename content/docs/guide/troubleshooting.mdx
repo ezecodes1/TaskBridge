@@ -1,0 +1,210 @@
+---
+title: Troubleshooting & FAQ
+description: Symptom-cause-fix recipes for common OFFER-HUB API failures — auth, idempotency, order states, escrow, disputes, payouts, webhooks, and provider timeouts.
+order: 30
+section: Guides
+---
+
+This guide maps common OFFER-HUB failures to their causes and fixes.
+
+<Callout type="tip">
+  New here? Complete [Quick Start](/docs/guide/quick-start) first. Many errors below are state or sequencing issues that disappear when the happy path works.
+</Callout>
+
+## How to read an error
+
+Failed requests return the error envelope:
+
+```json
+{
+  "error": {
+    "code": "INSUFFICIENT_FUNDS",
+    "message": "Available balance is less than the required amount",
+    "details": { "required": "100.00", "available": "40.00" }
+  }
+}
+```
+
+1. Read `error.code` — it is stable and machine-checkable.
+2. Read `error.message` — it is human-readable.
+3. Read `error.details` — it gives context such as current state, required scope, or field errors.
+
+Success responses use `{ data, meta? }`. Capture the `X-Request-ID` response header so you can trace a request in logs.
+
+## Quick triage
+
+| HTTP | Code | Usually means | First move |
+| --- | --- | --- | --- |
+| 400 | `VALIDATION_ERROR` | Payload or header failed validation | Check `error.details` for the field |
+| 401 | `UNAUTHORIZED` / `TOKEN_EXPIRED` | Missing, invalid, or expired credential | Verify the `Authorization` header and credential lifetime |
+| 403 | `INSUFFICIENT_SCOPE` | Credential lacks the required scope | Use a key with the right scope |
+| 404 | `*_NOT_FOUND` | Resource ID does not exist | Check the ID and environment |
+| 409 | `IDEMPOTENCY_KEY_*` | Key reused with a different body, or still in progress | Wait or use a new key for a new operation |
+| 409 | `INVALID_STATE` | State does not allow the action | Read the current order or payout status and retry in sequence |
+| 422 | `INSUFFICIENT_FUNDS` | Balance cannot cover the operation | Check the balance before retrying |
+| 429 | `RATE_LIMITED` | Request rate exceeded | Back off and retry |
+| 502 / 504 | `PROVIDER_*` | Stellar RPC, Trustless Work, or BlindPay failed or timed out | Query current state before retrying |
+| 500 | `INTERNAL_ERROR` | Unhandled server error | Retry once, then report with `X-Request-ID` |
+
+## Authentication
+
+### `401` with "Missing Authorization header"
+
+- **Cause:** The request has no `Authorization` header.
+- **Fix:** Send `Authorization: Bearer ohk_live_your_api_key_here` on backend calls, or `Authorization: Bearer your-user-session-jwt` on user-scoped calls.
+
+### `401` with "Invalid API Key"
+
+- **Cause:** The key is malformed, unknown, or expired. A `ohk_tok_...` token expires after 1 hour.
+- **Fix:** Re-copy the key without spaces or newlines. Exchange the key for a new 1-hour token if needed. Update `OFFERHUB_API_KEY` everywhere after a rotation.
+
+### `401` with `TOKEN_EXPIRED` on a user session
+
+- **Cause:** The user session JWT is valid for 7 days and has expired.
+- **Fix:** Ask the user to sign in again with email/password or a wallet. Both methods return the same JWT.
+
+### `403` with "Insufficient scope"
+
+- **Cause:** The API key does not have the scope that the route requires.
+- **Fix:** Scopes are `read`, `write`, and `support`. Create a key with `write` for mutating routes and reserve `support` for API key management. Retrying cannot help.
+
+## Bootstrap
+
+### Master key rejected or no first API key
+
+- **Cause:** `OFFERHUB_MASTER_KEY` is not set, or the request does not send it as a Bearer token.
+- **Fix:** Set `OFFERHUB_MASTER_KEY=your-master-key` in the Orchestrator environment, then use it once to call `POST /api/v1/auth/api-keys` with `scopes: ["support"]`. Use the returned key to create `read`/`write` keys for the marketplace backend.
+
+## Request validation
+
+### `400 VALIDATION_ERROR` with field details
+
+- **Cause:** The payload failed validation. Amounts are decimal strings with two places, for example `"50.00"`.
+- **Fix:** Send exactly the fields the endpoint expects. Do not wrap the body in an extra `{ "data": ... }`.
+
+### Idempotency key errors
+
+- **Cause:** `Idempotency-Key` is supported on `POST /orders`, `POST /orders/:id/escrow/submit`, and `POST /orders/:orderId/payout/submit`. Reusing a key with a different body returns `IDEMPOTENCY_KEY_REUSED`. Sending the same key while the first request is running returns `IDEMPOTENCY_KEY_IN_PROGRESS`.
+- **Fix:** Use one key per logical operation. Retry the identical request with the same key. Generate a new key only when the operation changes.
+
+## Orders and balances
+
+### `404 USER_NOT_FOUND` or `ORDER_NOT_FOUND`
+
+- **Cause:** The ID does not exist in this environment, or the key belongs to another environment.
+- **Fix:** Confirm the base URL and API key match the environment where the resource was created.
+
+### `422 INSUFFICIENT_FUNDS`
+
+- **Cause:** The buyer's available balance cannot cover the operation. Reserved funds do not count.
+- **Fix:** Check the balance first, add funds, then retry.
+
+### `409 INVALID_STATE`
+
+- **Cause:** The action is not allowed in the current order or escrow status.
+- **Fix:** Read the order, compare its status with the order lifecycle, and issue steps in sequence. Valid statuses are `ORDER_CREATED`, `FUNDS_RESERVED`, `ESCROW_CREATING`, `ESCROW_FUNDING`, `ESCROW_FUNDED`, `IN_PROGRESS`, `DELIVERED`, `RELEASE_REQUESTED`, `RELEASED`, `REFUND_REQUESTED`, `REFUNDED`, `DISPUTED`, and `CLOSED`.
+
+## Escrow and client-side signing
+
+### The escrow submit step fails or no transaction appears
+
+- **Cause:** The unsigned transaction was not signed by the buyer, or the signature was created with a different wallet or network.
+- **Fix:** Confirm the buyer signs with Stellar Wallets Kit (Freighter/Varial, Lobstr, or xBull) on the same network as `STELLAR_NETWORK`. The server never signs for the user.
+
+### Escrow creation or funding fails
+
+- **Cause:** Wrong Trustless Work configuration for the selected network, missing USDC trustline, or an expired provider response.
+- **Fix:** Confirm `STELLAR_NETWORK`, `STELLAR_USDC_ISSUER`, and `TRUSTLESS_API_URL` match. Verify the buyer and seller wallets hold USDC for the selected network. Read the order state before retrying.
+
+## Disputes
+
+### `409` when opening or resolving a dispute
+
+- **Cause:** A dispute is already open, or the order is not in a state that allows the action.
+- **Fix:** Read the dispute state. A dispute moves `OPEN` → `UNDER_REVIEW` → `RESOLVED`. The outcome is `FULL_RELEASE`, `FULL_REFUND`, or `SPLIT`. Only one dispute can be open per order.
+
+### Dispute reason rejected
+
+- **Cause:** The reason is not one of the supported values.
+- **Fix:** Use `NOT_DELIVERED`, `QUALITY_ISSUE`, or `OTHER`. The `BUYER` or `SELLER` can open the dispute.
+
+## Payouts with BlindPay
+
+### Payout prepare fails
+
+- **Cause:** The order is not released, the seller's country is not supported, or the seller has no bank account for the corridor.
+- **Fix:** BlindPay supports exactly 4 corridors: Brazil (`BR`), Mexico (`MX`), Argentina (`AR`), and Colombia (`CO`). Complete KYC, add a bank account for the corridor, and ensure the order is released.
+
+### Payout submit fails
+
+- **Cause:** The seller did not sign the payout transaction, or the `Idempotency-Key` is missing or reused with a different body.
+- **Fix:** Have the seller sign client-side, then submit with `POST /orders/:orderId/payout/submit` and a fresh `Idempotency-Key` for this operation. Retry the identical request with the same key.
+
+### Payout status is stuck or failed
+
+- **Cause:** BlindPay is still processing, or the payout failed and funds were returned.
+- **Fix:** Read `GET /orders/:id/payout` and the event feed. A failed payout can be retried with `POST /orders/:orderId/payout/retry`, optionally with another bank account in the same corridor.
+
+## Webhooks
+
+### Trustless Work webhook rejected with `401`
+
+- **Cause:** The `x-tw-signature` HMAC does not match `TRUSTLESS_WEBHOOK_SECRET`, or a proxy changed the raw body.
+- **Fix:** Align the secret with the Trustless Work dashboard and forward the raw body unchanged.
+
+### BlindPay webhook not received
+
+- **Cause:** The webhook URL is not registered in the BlindPay dashboard, or your deployment is not reachable over HTTPS.
+- **Fix:** Register your public webhook URL in BlindPay and confirm the endpoint is reachable.
+
+<Callout type="note">
+  Webhook duplicates do not apply the same state change twice. Judge outcomes by order, escrow, or payout state, not by the webhook HTTP status alone.
+</Callout>
+
+## Events and provider timeouts
+
+### SSE stream drops or events stop after reconnect
+
+- **Cause:** A proxy buffers or closes idle streams, or events happened outside the replay window.
+- **Fix:** Disable buffering for the event stream, reconnect, and poll `GET` endpoints as a fallback. See [Events](/docs/api-reference/events).
+
+### `504 PROVIDER_TIMEOUT`
+
+- **Cause:** Stellar RPC, Trustless Work, or BlindPay did not respond in time. The transaction may still have been submitted.
+- **Fix:** Read the order, escrow, or payout state before retrying. Only retry when the state did not change, and use the same `Idempotency-Key`.
+
+### `502 PROVIDER_ERROR`
+
+- **Cause:** The upstream provider returned an error or is unavailable.
+- **Fix:** Retry with backoff. The SDK retries provider errors automatically.
+
+## Health checks
+
+Confirm the Orchestrator is healthy before you debug client code:
+
+<CommandLine>curl http://localhost:4000/api/v1/health</CommandLine>
+
+The response reports the API and dependency status. Use it in uptime monitoring.
+
+## Reporting an issue
+
+Attach:
+
+- `error.code` and `error.message`
+- The request method, path, and body with secrets removed
+- The `X-Request-ID` response header
+- The timestamp
+
+<Callout type="warning">
+  Never include API keys, session JWTs, webhook secrets, or private keys in a report.
+</Callout>
+
+## See also
+
+- [API Reference](/docs/api-reference/overview) — Endpoint behavior, auth, and idempotency
+- [SDK Errors](/docs/sdk/errors) — Typed exceptions and retry behavior
+- [Orders](/docs/guide/orders) — Order lifecycle
+- [Escrow](/docs/guide/escrow) — Escrow flow
+- [Disputes](/docs/guide/disputes) — Dispute workflow
+- [Seller Bank Payouts](/docs/guide/withdrawals) — BlindPay payout flow
+- [Configuration](/docs/configuration) — Environment variables

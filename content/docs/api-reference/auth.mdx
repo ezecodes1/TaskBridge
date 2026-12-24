@@ -1,0 +1,265 @@
+---
+title: Auth Endpoints
+description: API key management and user authentication endpoints for the OFFER-HUB Orchestrator.
+order: 51
+section: API Reference
+---
+
+This page documents the authentication endpoints available to marketplace integrators. It covers API key management (server-to-server) and user sign-in/session endpoints (user-facing).
+
+<Callout type="note">
+  The TypeScript examples use `@offerhub/sdk` 3.0.0. For exact request/response field names, use the published SDK types (`npm view @offerhub/sdk`).
+</Callout>
+
+## Credential model
+
+| Credential | Where it lives | Used by | Lifetime |
+| --- | --- | --- | --- |
+| API key (`ohk_live_...`) | Marketplace backend only | Server-to-server integration. Exchanged for a short-lived token before calling business endpoints. | Long-lived until rotated/revoked |
+| Short-lived API token (`ohk_tok_...`) | Marketplace backend / trusted server context | Business endpoints that require API-key context | 1 hour |
+| User session (JWT) | Signed-in user client session | Orders, escrow, resolution, disputes, wallet, payouts, bank accounts, KYC | 7 days |
+
+## API key endpoints
+
+### POST /api/v1/auth/api-keys
+
+Creates an API key. **Auth:** `support` scope. **Returns the key value only at creation.**
+
+<ParamTable
+  label="Create API key request body"
+  fields={[
+    { name: "name", type: "string", required: true, description: "Human-readable label for the key." },
+    { name: "scopes", type: "string[]", required: true, description: "Scopes granted to the key: read, write, support." }
+  ]}
+/>
+
+<ResponseSchema
+  label="Create API key response (201 Created)"
+  fields={[
+    { name: "data.id", type: "string", required: true, description: "API key ID." },
+    { name: "data.key", type: "string", required: true, description: "Full API key value (ohk_live_...). Shown once. Store it securely." },
+    { name: "data.name", type: "string", required: true, description: "Key label." },
+    { name: "data.scopes", type: "string[]", required: true, description: "Scopes stored for the key." }
+  ]}
+  example={{
+    data: {
+      id: "key_example",
+      key: "ohk_live_example",
+      name: "Marketplace backend",
+      scopes: ["read", "write"]
+    }
+  }}
+/>
+
+<CodeTabs
+  label="Create API key"
+  tabs={[
+    {
+      id: "curl",
+      label: "cURL",
+      language: "bash",
+      code: `curl -X POST "http://localhost:4000/api/v1/auth/api-keys" \\
+  -H "Authorization: Bearer $OFFERHUB_API_KEY" \\
+  -H "Content-Type: application/json" \\
+  -d '{ "name": "Marketplace backend", "scopes": ["read", "write"] }'`
+    },
+    {
+      id: "sdk",
+      label: "TypeScript SDK (3.0.0)",
+      language: "typescript",
+      code: `import { OfferHubSDK } from "@offerhub/sdk";
+
+const sdk = new OfferHubSDK({
+  apiUrl: process.env.OFFERHUB_API_URL!,
+  apiKey: process.env.OFFERHUB_API_KEY!,
+});
+
+const key = await sdk.auth.createApiKey({
+  name: "Marketplace backend",
+  scopes: ["read", "write"],
+});
+
+console.log(key.id); // store key.value securely; it is returned once`
+    }
+  ]}
+/>
+
+### GET /api/v1/auth/api-keys
+
+Lists API keys. **Auth:** `support` scope. Key values are never returned after creation.
+
+<ParamTable
+  label="List API keys query parameters"
+  fields={[
+    { name: "limit", type: "number", required: false, description: "Page size." },
+    { name: "cursor", type: "string", required: false, description: "Pagination cursor." }
+  ]}
+/>
+
+<ResponseSchema
+  label="List API keys response (200 OK)"
+  fields={[
+    { name: "data", type: "object", required: true, description: "Response envelope." },
+    { name: "data.data", type: "object[]", required: true, description: "API key records (metadata only, no key value)." },
+    { name: "data.data[].id", type: "string", required: true, description: "API key ID." },
+    { name: "data.data[].name", type: "string", required: true, description: "Key label." },
+    { name: "data.data[].scopes", type: "string[]", required: true, description: "Scopes stored for the key." },
+    { name: "data.pagination", type: "object", required: false, description: "Pagination metadata when present (see SDK types)." }
+  ]}
+  example={{
+    data: {
+      data: [
+        { id: "key_example", name: "Marketplace backend", scopes: ["read", "write"] }
+      ],
+      pagination: { hasMore: false, nextCursor: null }
+    }
+  }}
+/>
+
+### POST /api/v1/auth/api-keys/:id/token
+
+Exchanges an API key for a short-lived token. **Auth:** `write` scope. **Token lifetime:** 1 hour (`ohk_tok_...`).
+
+<ParamTable
+  label="Token request"
+  fields={[
+    { name: "id", type: "string", required: true, description: "Path parameter: API key ID." }
+  ]}
+/>
+
+<ResponseSchema
+  label="Token response (201 Created)"
+  fields={[
+    { name: "data.token", type: "string", required: true, description: "Short-lived token (ohk_tok_...), valid for 1 hour." }
+  ]}
+  example={{ data: { token: "ohk_tok_example" } }}
+/>
+
+<CodeTabs
+  label="Exchange API key for token"
+  tabs={[
+    {
+      id: "curl",
+      label: "cURL",
+      language: "bash",
+      code: `curl -X POST "http://localhost:4000/api/v1/auth/api-keys/$API_KEY_ID/token" \\
+  -H "Authorization: Bearer $OFFERHUB_API_KEY"`
+    },
+    {
+      id: "sdk",
+      label: "TypeScript SDK (3.0.0)",
+      language: "typescript",
+      code: `import { OfferHubSDK } from "@offerhub/sdk";
+
+const sdk = new OfferHubSDK({
+  apiUrl: process.env.OFFERHUB_API_URL!,
+  apiKey: process.env.OFFERHUB_API_KEY!,
+});
+
+// The SDK caches and re-mints the 1-hour token automatically.
+const token = await sdk.auth.createToken(apiKeyId);
+console.log(token.token);`
+    }
+  ]}
+/>
+
+### GET /api/v1/auth/me
+
+Returns the current API key context. **Auth:** valid API key / token.
+
+<ResponseSchema
+  label="Current context response (200 OK)"
+  fields={[
+    { name: "data.apiKeyId", type: "string", required: true, description: "API key ID for the current credential context." },
+    { name: "data.apiKeyName", type: "string", required: false, description: "API key name when available.", nullable: true },
+    { name: "data.scopes", type: "string[]", required: true, description: "Scopes granted to the current credential." }
+  ]}
+  example={{ data: { apiKeyId: "key_example", apiKeyName: "Marketplace backend", scopes: ["read", "write"] } }}
+/>
+
+## User authentication (hybrid)
+
+Wallet sign-in and email/password sign-in produce the **same session JWT** (7 days).
+
+### Wallet sign-in
+
+| Method | Path | Auth | Description |
+| --- | --- | --- | --- |
+| <Badge variant="primary">POST</Badge> | `/api/v1/auth/wallet/challenge` | Public | Returns a message for the user to sign in their wallet. |
+| <Badge variant="primary">POST</Badge> | `/api/v1/auth/wallet/verify` | Public | Verifies the signed message and returns the session JWT (7 days). |
+
+<CodeTabs
+  label="Wallet sign-in"
+  tabs={[
+    {
+      id: "sdk",
+      label: "TypeScript SDK (3.0.0)",
+      language: "typescript",
+      code: `import { OfferHubSDK } from "@offerhub/sdk";
+// Client side: sign with Stellar Wallets Kit (Freighter/Varial, Lobstr, xBull).
+
+const sdk = new OfferHubSDK({
+  apiUrl: process.env.OFFERHUB_API_URL!,
+});
+
+const challenge = await sdk.auth.walletChallenge({
+  // wallet address / public key (see @offerhub/sdk 3.0.0 types)
+});
+
+const signed = await walletKit.signMessage(challenge.message);
+
+const session = await sdk.auth.walletVerify({
+  // challenge + signature payload (see @offerhub/sdk 3.0.0 types)
+});
+
+// Server side: use the 7-day session JWT with your API-key client.
+const serverSdk = new OfferHubSDK({
+  apiUrl: process.env.OFFERHUB_API_URL!,
+  apiKey: process.env.OFFERHUB_API_KEY!,
+});
+const userSdk = serverSdk.asUser(session.token);`
+    }
+  ]}
+/>
+
+### Email/password
+
+| Method | Path | Auth | Description |
+| --- | --- | --- | --- |
+| <Badge variant="primary">POST</Badge> | `/api/v1/auth/register` | Public | Register a user with email/password. Returns the session JWT. |
+| <Badge variant="primary">POST</Badge> | `/api/v1/auth/login` | Public | Sign in with email/password. Returns the session JWT. |
+| <Badge variant="primary">POST</Badge> | `/api/v1/auth/forgot-password` | Public | Start password recovery. |
+| <Badge variant="primary">POST</Badge> | `/api/v1/auth/reset-password` | Public | Complete password recovery. |
+| <Badge variant="success">GET</Badge> | `/api/v1/auth/verify-email` | Public | Verify email address. |
+| <Badge variant="primary">POST</Badge> | `/api/v1/auth/send-verification` | JWT | Send a verification email. |
+| <Badge variant="primary">POST</Badge> | `/api/v1/auth/change-password` | JWT | Change password for the signed-in user. |
+
+### Sessions
+
+| Method | Path | Auth | Description |
+| --- | --- | --- | --- |
+| <Badge variant="success">GET</Badge> | `/api/v1/auth/sessions` | JWT | List active sessions for the signed-in user. |
+| <Badge variant="danger">DELETE</Badge> | `/api/v1/auth/sessions/:id` | JWT | Revoke a specific session. |
+| <Badge variant="danger">DELETE</Badge> | `/api/v1/auth/sessions` | JWT | Revoke all sessions for the signed-in user. |
+
+### OAuth
+
+| Method | Path | Auth | Description |
+| --- | --- | --- | --- |
+| <Badge variant="primary">POST</Badge> | `/api/v1/auth/oauth/callback` | Public | Complete OAuth sign-in and receive the session JWT. |
+| <Badge variant="success">GET</Badge> | `/api/v1/auth/oauth/check-email` | Public | Check whether an email is available/known for OAuth flow. |
+| <Badge variant="primary">POST</Badge> | `/api/v1/auth/oauth/link` | JWT | Link an OAuth provider to the signed-in user. |
+| <Badge variant="danger">DELETE</Badge> | `/api/v1/auth/oauth/link/:provider` | JWT | Unlink an OAuth provider. |
+| <Badge variant="success">GET</Badge> | `/api/v1/auth/oauth/linked-accounts` | JWT | List linked OAuth accounts. |
+
+<Callout type="note">
+  Request/response field names for user-auth endpoints are defined by `@offerhub/sdk` 3.0.0. Use the SDK resource `auth` and `sdk.asUser(token)` for user-session calls.
+</Callout>
+
+## Related documentation
+
+- [Authentication & Scopes](/docs/api-reference/authentication)
+- [Users Endpoints](/docs/api-reference/users)
+- [Wallets Guide](/docs/guide/wallets)
+- [SDK Configuration](/docs/sdk/configuration)
+

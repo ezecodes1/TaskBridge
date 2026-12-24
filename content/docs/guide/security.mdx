@@ -1,0 +1,61 @@
+﻿---
+title: Security Best Practices
+description: Security guidance for non-custodial OFFER-HUB integrations.
+order: 26
+section: Guides
+---
+
+This guide covers security practices for marketplaces integrating the OFFER-HUB Orchestrator. It focuses on the non-custodial wallet model and credential handling.
+
+## Credential handling
+
+| Credential | Store where | Never do |
+| --- | --- | --- |
+| API key (`ohk_live_...`) | Backend secret manager / server env | Expose in browser/mobile code, logs, or repos |
+| Short-lived API token (`ohk_tok_...`) | Server-side runtime (cache) | Treat as a long-lived secret; mint as needed (1-hour lifetime) |
+| User session JWT | Secure client session storage appropriate to your app | Share across users or store in insecure logs |
+
+- Exchange API keys for a 1-hour `ohk_tok_...` before calling business endpoints.
+- Use least-privilege scopes (`read`, `write`, `support`).
+- Rotate API keys immediately if exposure is suspected.
+
+## Non-custodial signing
+
+- The server **never signs for a user**.
+- The Orchestrator prepares unsigned transactions (XDR); users sign client-side in their own wallet.
+- Only the platform signer signs with the platform key.
+- Never ask users for secret keys, seed phrases, or private keys.
+
+```typescript
+// Good: sign client-side with Stellar Wallets Kit (Freighter/Varial, Lobstr, xBull)
+const signedXdr = await walletKit.signTransaction(unsignedXdr);
+
+// Bad: asking for or handling a user's secret key
+// never do this
+```
+
+## Wallet safety
+
+- Support only the documented wallets: **Freighter (Varial)**, **Lobstr**, **xBull**.
+- Verify wallet readiness before requesting a signature (`GET /api/v1/wallet/readiness`).
+- Treat wallet addresses and transaction payloads as user-controlled input; validate before display or submission.
+- Use the 7-day user session JWT only for user-scoped actions; keep API keys server-side.
+
+## Sandbox-only features
+
+<Callout type="warning" title="Testnet sandbox only">
+  Invisible wallets and "Claim your wallet" (`POST /api/v1/wallet/claim`, 90-day window) apply only to the testnet sandbox. Mainnet uses user-owned wallets only.
+</Callout>
+
+## Operational controls
+
+- Use HTTPS for all API calls.
+- Add idempotency keys on POST `/orders`, POST `/orders/:id/escrow/submit`, and POST `/orders/:orderId/payout/submit`.
+- Log request IDs and error codes, not secrets or tokens.
+- Verify state from the API before taking irreversible actions.
+
+## Related documentation
+
+- [Authentication & Scopes](/docs/api-reference/authentication)
+- [Wallets Guide](/docs/guide/wallets)
+- [Crypto-Native Guide](/docs/guide/crypto-native)

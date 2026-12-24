@@ -1,0 +1,146 @@
+---
+title: Orchestrator
+description: Understand the OFFER-HUB Orchestrator payment flow, escrow statuses, disputes, authentication, and error handling.
+order: 12
+section: Guides
+---
+
+The Orchestrator is the payment backend between your marketplace and the Stellar network. It coordinates orders, Trustless Work escrows in USDC, disputes, and BlindPay bank payouts.
+
+<Callout type="tip">
+  This guide explains the internal flow. For your first API call, start with [Quick Start](/docs/guide/quick-start).
+</Callout>
+
+## What the Orchestrator does
+
+- Creates and tracks **orders** and their statuses.
+- Coordinates **Trustless Work Soroban escrows** in USDC on Stellar.
+- Returns **unsigned transactions** for users to sign in their own wallet.
+- Tracks **balances**, **disputes**, and **payouts**.
+- Receives **webhooks** from Trustless Work and BlindPay.
+- Emits **events** on state changes and keeps audit logs.
+
+<Callout type="note">
+  The Orchestrator is non-custodial for escrow. The server never signs a transaction for a user. The user signs unsigned transactions client-side with Stellar Wallets Kit (Freighter/Varial, Lobstr, xBull).
+</Callout>
+
+## Starter shell and deployment
+
+Each marketplace runs its own Orchestrator instance. The public [OFFER-HUB Orchestrator repository](https://github.com/OFFER-HUB/OFFER-HUB) is the starter shell you clone to build your own marketplace.
+
+The network is live on **Stellar mainnet**. A public **testnet sandbox** is available for development. Invisible wallets and **Claim your wallet** (90 days) are sandbox only.
+
+## Authentication
+
+The Orchestrator uses two credential kinds:
+
+| Credential | Format | Lifetime | Use |
+| --- | --- | --- | --- |
+| API key | `ohk_live_...` with scopes `read`, `write`, or `support` | Until rotated | Marketplace backend calls |
+| Short-lived token | `ohk_tok_...` | 1 hour | Short-lived client calls exchanged from an API key |
+| User session JWT | JWT | 7 days | End-user calls from email/password or wallet sign-in |
+
+Email/password sign-in and wallet sign-in return the same user session JWT. A user session uses the same JWT regardless of the sign-in method.
+
+To bootstrap, the operator sets `OFFERHUB_MASTER_KEY=your-master-key`, creates one `support`-scoped API key, then creates `read` and `write` keys for the marketplace backend.
+
+## Payment flow
+
+1. Your marketplace backend creates an order with `POST /orders`. The order starts in `ORDER_CREATED`.
+2. Funds are reserved and the escrow is prepared. The buyer receives an unsigned transaction.
+3. The buyer signs the transaction client-side in a Stellar wallet and your backend submits it with `POST /orders/:id/escrow/submit`.
+4. Trustless Work holds the USDC in a Soroban escrow contract. The order moves to `IN_PROGRESS`.
+5. When the work is delivered, the order settles through release, refund, or dispute resolution.
+6. For a released order, the seller can request a BlindPay payout to a local bank account in Brazil (`BR`), Mexico (`MX`), Argentina (`AR`), or Colombia (`CO`). The seller signs the payout transaction client-side and your backend submits it with `POST /orders/:orderId/payout/submit`.
+
+## Order statuses
+
+| Status | Meaning |
+| --- | --- |
+| `ORDER_CREATED` | Order created, funds not yet reserved |
+| `FUNDS_RESERVED` | Buyer funds are reserved on the ledger |
+| `ESCROW_CREATING` | Escrow contract is being created in Trustless Work |
+| `ESCROW_FUNDING` | Escrow funding transaction is in progress |
+| `ESCROW_FUNDED` | Escrow is funded and funds are locked on-chain |
+| `IN_PROGRESS` | Work is in progress |
+| `DELIVERED` | Seller marked the work as delivered |
+| `RELEASE_REQUESTED` | Release to the seller was requested |
+| `RELEASED` | Funds were released to the seller |
+| `REFUND_REQUESTED` | Refund to the buyer was requested |
+| `REFUNDED` | Funds were returned to the buyer |
+| `DISPUTED` | A dispute is open and the order is frozen |
+| `CLOSED` | Order is complete |
+
+## Disputes and outcomes
+
+A dispute reason is `NOT_DELIVERED`, `QUALITY_ISSUE`, or `OTHER`. The buyer or the seller can open a dispute.
+
+The dispute lifecycle is `OPEN` → `UNDER_REVIEW` → `RESOLVED`.
+
+The resolution outcome is one of:
+
+| Outcome | Effect |
+| --- | --- |
+| `FULL_RELEASE` | Release the full escrowed amount to the seller |
+| `FULL_REFUND` | Return the full escrowed amount to the buyer |
+| `SPLIT` | Split the escrowed amount between buyer and seller |
+
+See [Disputes](/docs/guide/disputes) and [Resolution endpoints](/docs/api-reference/resolution) for the API details.
+
+## API conventions
+
+- **IDs** use a prefix plus 32 random characters, for example `ord_...` or `usr_...`. They are not UUIDs.
+- **Success envelopes** use `{ data, meta? }`.
+- **Error envelopes** use `{ error: { code, message, details? } }`.
+- **Idempotency-Key** is supported on `POST /orders`, `POST /orders/:id/escrow/submit`, and `POST /orders/:orderId/payout/submit`.
+
+### Safe retries
+
+Send an `Idempotency-Key` header on the three endpoints above. Retry with the same key and the same body to get the stored result instead of a duplicate operation.
+
+```http
+POST /api/v1/orders
+Authorization: Bearer ohk_live_your_api_key_here
+Content-Type: application/json
+Idempotency-Key: 550e8400-e29b-41d4-a716-446655440000
+
+{
+  "buyerId": "usr_your_buyer_id",
+  "sellerId": "usr_your_seller_id",
+  "amount": "75.00",
+  "currency": "USD",
+  "title": "Service order"
+}
+```
+
+<Callout type="danger">
+  Do not generate a new idempotency key when you retry the same request. A new key can create a duplicate operation.
+</Callout>
+
+## Error handling
+
+Errors use the envelope `{ error: { code, message, details? } }`.
+
+| Code | HTTP | Meaning |
+| --- | --- | --- |
+| `VALIDATION_ERROR` | 400 | A field or header is invalid |
+| `UNAUTHORIZED` | 401 | Missing or invalid credential |
+| `INSUFFICIENT_SCOPE` | 403 | Credential lacks the required scope |
+| `*_NOT_FOUND` | 404 | Resource ID does not exist |
+| `INVALID_STATE` | 409 | Action is not allowed in the current state |
+| `INSUFFICIENT_FUNDS` | 422 | Balance cannot cover the operation |
+| `RATE_LIMITED` | 429 | Too many requests |
+| `PROVIDER_*` | 502 / 504 | Stellar RPC, Trustless Work, or BlindPay failed or timed out |
+
+## Network and configuration
+
+The Orchestrator uses **Stellar RPC**. Select the network with `STELLAR_NETWORK` (`testnet` or `mainnet`) and set `STELLAR_USDC_ISSUER` for that network. See [Configuration](/docs/configuration) and [Self-Hosting](/docs/guide/self-hosting).
+
+## Next Steps
+
+- [Architecture](/docs/guide/architecture) — Self-hosted deployment model
+- [Escrow](/docs/guide/escrow) — Escrow lifecycle
+- [Orders](/docs/guide/orders) — Order lifecycle
+- [Disputes](/docs/guide/disputes) — Dispute workflow
+- [Background Jobs](/docs/guide/background-jobs) — Queues and reconciliation
+- [API Reference](/docs/api-reference/overview) — REST API documentation

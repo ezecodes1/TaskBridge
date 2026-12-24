@@ -1,0 +1,72 @@
+﻿---
+title: Wallet (sdk.wallet)
+description: TypeScript SDK reference for non-custodial wallet connection and wallet data with @offerhub/sdk 3.0.0.
+order: 33
+section: SDK
+---
+
+The `sdk.wallet` resource manages non-custodial Stellar wallet connections for a signed-in user. Users connect their own wallet through Stellar Wallets Kit (Freighter/Varial, Lobstr, xBull). The server never signs for a user.
+
+<Callout type="note">
+  This reference documents `@offerhub/sdk` 3.0.0. For exact field names and types, use the published SDK type definitions.
+</Callout>
+
+## Authentication
+
+Wallet endpoints require a user session JWT (7 days). Create a user-scoped SDK with `sdk.asUser(token)` after wallet or email/password sign-in.
+
+```typescript
+import { OfferHubSDK } from "@offerhub/sdk";
+
+const sdk = new OfferHubSDK({
+  apiUrl: process.env.OFFERHUB_API_URL!,
+  apiKey: process.env.OFFERHUB_API_KEY!,
+});
+
+const userSdk = sdk.asUser(sessionToken);
+```
+
+## Resource overview
+
+| Method | HTTP route | Auth | Description |
+| --- | --- | --- | --- |
+| `userSdk.wallet.get()` | `GET /api/v1/wallet` | JWT | Get current wallet |
+| `userSdk.wallet.readiness()` | `GET /api/v1/wallet/readiness` | JWT | Check wallet readiness |
+| `userSdk.wallet.list()` | `GET /api/v1/wallet/wallets` | JWT | List connected wallets |
+| `userSdk.wallet.dashboard()` | `GET /api/v1/wallet/dashboard` | JWT | Get wallet dashboard |
+| `userSdk.wallet.transactions()` | `GET /api/v1/wallet/transactions` | JWT | List wallet transactions |
+| `userSdk.wallet.connect()` | `POST /api/v1/wallet/connect` | JWT | Connect an external wallet |
+| `userSdk.wallet.disconnect()` | `POST /api/v1/wallet/disconnect` | JWT | Disconnect a wallet |
+| `userSdk.wallet.reconnect()` | `POST /api/v1/wallet/reconnect` | JWT | Reconnect a wallet |
+| `userSdk.wallet.setPrimary()` | `POST /api/v1/wallet/set-primary` | JWT | Set primary wallet |
+
+<Callout type="note">
+  Method names shown match the `wallet` resource in `@offerhub/sdk` 3.0.0. Confirm exact names/signatures against the published SDK types.
+</Callout>
+
+## Wallet sign-in (SDK auth resource)
+
+```typescript
+const challenge = await sdk.auth.walletChallenge({
+  /* wallet public key; see @offerhub/sdk 3.0.0 types */
+});
+
+// Sign challenge.message with Stellar Wallets Kit (Freighter/Varial, Lobstr, xBull)
+const session = await sdk.auth.walletVerify({
+  /* signed challenge payload; see @offerhub/sdk 3.0.0 types */
+});
+
+const userSdk = sdk.asUser(session.token);
+```
+
+## Sandbox-only
+
+<Callout type="warning" title="Testnet sandbox only">
+  Invisible wallets and "Claim your wallet" (`POST /api/v1/wallet/claim`, 90-day window) apply only to the testnet sandbox. Mainnet uses user-owned wallets only.
+</Callout>
+
+## Related resources
+
+- [Wallets Guide](/docs/guide/wallets)
+- [Auth Endpoints](/docs/api-reference/auth)
+- [SDK Configuration](/docs/sdk/configuration)

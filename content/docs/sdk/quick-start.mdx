@@ -1,0 +1,180 @@
+---
+title: SDK Quick Start
+description: Get started with @offerhub/sdk 3.0.0 — two credential kinds, sdk.asUser(token), and all available resources.
+order: 30
+section: SDK
+---
+
+`@offerhub/sdk` **3.0.0** is the TypeScript client for the OFFER-HUB Orchestrator API. It has two credential kinds: an API key for the marketplace backend, and a user session JWT for calls that act as an end user.
+
+## Installation
+
+<CommandLine>npm install @offerhub/sdk@3.0.0</CommandLine>
+
+## Credentials
+
+| Credential kind | How to create the client | Lifetime | Use |
+| --- | --- | --- | --- |
+| API key | `new OfferHubSDK({ apiUrl, apiKey })` | Until rotated | Marketplace backend calls with scopes `read`, `write`, or `support` |
+| User session | `sdk.asUser(token)` | 7 days | End-user calls from email/password or wallet sign-in |
+
+Email/password sign-in and wallet sign-in return the same user session JWT. A user session JWT is valid for 7 days.
+
+An API key can also be exchanged for a 1-hour `ohk_tok_...` token with `POST /api/v1/auth/api-keys/{id}/token`. Use the token as a short-lived bearer credential.
+
+### API-key client
+
+```typescript
+import { OfferHubSDK } from "@offerhub/sdk";
+
+const sdk = new OfferHubSDK({
+  apiUrl: process.env.OFFERHUB_API_URL!,   // http://localhost:4000
+  apiKey: process.env.OFFERHUB_API_KEY!,   // ohk_live_your_api_key_here
+  timeout: 30000,
+  retryAttempts: 3,
+});
+```
+
+Environment variables for your backend:
+
+```env
+OFFERHUB_API_URL=http://localhost:4000
+OFFERHUB_API_KEY=ohk_live_your_api_key_here
+```
+
+<Callout type="danger">
+  Never expose an `ohk_live_...` API key in client-side code. The API-key client is for server-to-server calls.
+</Callout>
+
+### User-session client
+
+```typescript
+const userSdk = sdk.asUser("your-user-session-jwt");
+```
+
+Use this client for the current user's operations, such as KYC, bank accounts, and order payouts.
+
+## Resources
+
+`@offerhub/sdk` 3.0.0 provides these resources:
+
+| Resource | Purpose | Reference |
+| --- | --- | --- |
+| `sdk.auth` | Authentication and credential operations | [Auth endpoints](/docs/api-reference/auth) |
+| `sdk.users` | Create and manage users | [Users SDK](/docs/sdk/users) |
+| `sdk.balance` | Read and manage balances | [Balance SDK](/docs/sdk/balance) |
+| `sdk.withdrawals` | Read withdrawal history | [Withdrawals SDK](/docs/sdk/withdrawals) |
+| `sdk.orders` | Create and manage orders | [Orders SDK](/docs/sdk/orders) |
+| `sdk.escrow` | Prepare and submit escrow transactions | [Escrow endpoints](/docs/api-reference/escrow) |
+| `sdk.resolution` | Release, refund, and dispute resolution | [Resolution endpoints](/docs/api-reference/resolution) |
+| `sdk.disputes` | Open, list, and resolve disputes | [Disputes SDK](/docs/sdk/disputes) |
+| `sdk.wallet` | Wallet operations | [Wallet SDK](/docs/sdk/wallet) |
+| `sdk.payouts` | Prepare, submit, read, and retry BlindPay payouts | [Payouts SDK](/docs/sdk/payouts) |
+| `sdk.bankAccounts` | Manage the user's local bank accounts | [Bank accounts endpoints](/docs/api-reference/bank-accounts) |
+| `sdk.kyc` | Complete KYC and terms acceptance | [KYC endpoints](/docs/api-reference/kyc) |
+
+<Callout type="note">
+  Use the SDK 3.0.0 types for exact argument and result property names on each resource. API responses use the success envelope `{ data, meta? }` and errors use `{ error: { code, message, details? } }`.
+</Callout>
+
+## Basic usage
+
+### Create a user
+
+```typescript
+const user = await sdk.users.create({
+  externalUserId: "your-user-123",
+  email: "buyer@example.com",
+  type: "BUYER", // "BUYER" | "SELLER" | "BOTH"
+});
+```
+
+### Read a balance
+
+```typescript
+const balance = await sdk.balance.get(user.id);
+console.log(balance.available, balance.reserved);
+```
+
+### Create an order
+
+```typescript
+const order = await sdk.withIdempotencyKey(
+  "550e8400-e29b-41d4-a716-446655440000"
+).orders.create({
+  buyerId: "usr_your_buyer_id",
+  sellerId: "usr_your_seller_id",
+  amount: "100.00",
+  currency: "USD",
+  title: "Logo Design",
+  description: "Design a logo for my startup",
+});
+```
+
+Order statuses are `ORDER_CREATED`, `FUNDS_RESERVED`, `ESCROW_CREATING`, `ESCROW_FUNDING`, `ESCROW_FUNDED`, `IN_PROGRESS`, `DELIVERED`, `RELEASE_REQUESTED`, `RELEASED`, `REFUND_REQUESTED`, `REFUNDED`, `DISPUTED`, and `CLOSED`.
+
+### Client-side signing
+
+The server never signs a transaction for a user. For escrow and payout steps, the Orchestrator returns an unsigned transaction. The user signs it in Stellar Wallets Kit (Freighter/Varial, Lobstr, xBull), and your backend submits the signed transaction.
+
+Idempotency keys are supported on:
+
+- `POST /orders`
+- `POST /orders/:id/escrow/submit`
+- `POST /orders/:orderId/payout/submit`
+
+### BlindPay payouts
+
+Order payouts use the seller's user session JWT through `sdk.asUser(token)`. The `sdk.payouts` resource exposes `get`, `prepare`, `submit`, and `retry`. BlindPay supports exactly 4 corridors: Brazil (`BR`), Mexico (`MX`), Argentina (`AR`), and Colombia (`CO`).
+
+## Error handling
+
+```typescript
+import {
+  OfferHubError,
+  ValidationError,
+  NotFoundError,
+  InsufficientFundsError,
+  InvalidTransitionError,
+  IdempotencyError,
+  ProviderError,
+  RateLimitError,
+  NetworkError,
+} from "@offerhub/sdk";
+
+try {
+  await sdk.orders.get("ord_your_order_id");
+} catch (error) {
+  if (error instanceof InsufficientFundsError) {
+    console.error(`Need ${error.required}, have ${error.available}`);
+  } else if (error instanceof InvalidTransitionError) {
+    console.error(`Cannot transition from ${error.currentState}`);
+  } else if (error instanceof NotFoundError) {
+    console.error(`${error.resourceType} not found`);
+  } else if (error instanceof ValidationError) {
+    console.error(error.errors);
+  } else if (
+    error instanceof ProviderError ||
+    error instanceof RateLimitError ||
+    error instanceof NetworkError
+  ) {
+    console.error("Transient failure — retry with backoff");
+  } else if (error instanceof IdempotencyError || error instanceof OfferHubError) {
+    console.error(error.code, error.message);
+  }
+}
+```
+
+See [SDK Errors](/docs/sdk/errors) for the full error model.
+
+## Next Steps
+
+- [SDK Errors](/docs/sdk/errors) — Error classes and retry behavior
+- [SDK Configuration](/docs/sdk/configuration) — `OfferHubSDKConfig` and idempotency helpers
+- [Users SDK](/docs/sdk/users) — `sdk.users`
+- [Balance SDK](/docs/sdk/balance) — `sdk.balance`
+- [Orders SDK](/docs/sdk/orders) — `sdk.orders`
+- [Disputes SDK](/docs/sdk/disputes) — `sdk.disputes`
+- [Withdrawals SDK](/docs/sdk/withdrawals) — `sdk.withdrawals`
+- [Payouts SDK](/docs/sdk/payouts) — `sdk.payouts`, `sdk.kyc`, `sdk.bankAccounts`
+- [API Reference](/docs/api-reference/overview) — REST API documentation

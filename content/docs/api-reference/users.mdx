@@ -1,0 +1,91 @@
+---
+title: Users Endpoints
+description: Create marketplace users in the OFFER-HUB Orchestrator.
+order: 52
+section: API Reference
+---
+
+A user is a buyer, seller, or both in your marketplace. Create users from your backend using an API-key credential.
+
+| Method | Path | Auth | Description |
+| --- | --- | --- | --- |
+| <Badge variant="primary">POST</Badge> | `/api/v1/users` | `write` scope | Create a marketplace user. |
+
+## POST /api/v1/users
+
+Creates a marketplace user.
+
+<ParamTable
+  label="Create user request body"
+  fields={[
+    { name: "externalUserId", type: "string", required: true, description: "Your marketplace's own ID for this user; unique platform-wide." },
+    { name: "type", type: "UserType", required: false, description: "User role in your marketplace.", enum: ["BUYER", "SELLER", "BOTH"], defaultValue: "\"BOTH\"" },
+    { name: "email", type: "string", required: false, description: "User email address (optional)." }
+  ]}
+/>
+
+<ResponseSchema
+  label="Create user response (201 Created)"
+  fields={[
+    { name: "data.id", type: "string", required: true, description: "User ID (prefix + 32 random characters)." },
+    { name: "data.type", type: "string", required: true, description: "BUYER, SELLER, or BOTH.", enum: ["BUYER", "SELLER", "BOTH"] },
+    { name: "data.email", type: "string", required: false, description: "Email address, when provided.", nullable: true },
+    { name: "data.externalUserId", type: "string", required: false, description: "External user ID, when provided.", nullable: true }
+  ]}
+  example={{
+    data: {
+      id: "usr_example",
+      type: "BUYER",
+      email: "buyer@example.com",
+      externalUserId: "user_123"
+    }
+  }}
+/>
+
+<Callout type="note">
+  Field names and the full response shape are defined by `@offerhub/sdk` 3.0.0 (`users` resource). Use the SDK types as the source of truth.
+</Callout>
+
+<CodeTabs
+  label="Create user"
+  tabs={[
+    {
+      id: "curl",
+      label: "cURL",
+      language: "bash",
+      code: `curl -X POST "http://localhost:4000/api/v1/users" \\
+  -H "Authorization: Bearer $OFFERHUB_API_TOKEN" \\
+  -H "Content-Type: application/json" \\
+  -d '{
+    "externalUserId": "user_123",
+    "email": "buyer@example.com",
+    "type": "BUYER"
+  }'`
+    },
+    {
+      id: "sdk",
+      label: "TypeScript SDK (3.0.0)",
+      language: "typescript",
+      code: `import { OfferHubSDK } from "@offerhub/sdk";
+
+const sdk = new OfferHubSDK({
+  apiUrl: process.env.OFFERHUB_API_URL!,
+  apiKey: process.env.OFFERHUB_API_KEY!,
+});
+
+const user = await sdk.users.create({
+  externalUserId: "user_123",
+  email: "buyer@example.com",
+  type: "BUYER",
+});
+
+console.log(user.id);`
+    }
+  ]}
+/>
+
+## Related documentation
+
+- [Auth Endpoints](/docs/api-reference/auth)
+- [SDK Users](/docs/sdk/users)
+- [Wallets Guide](/docs/guide/wallets)

@@ -1,0 +1,200 @@
+---
+title: Quick Start
+description: Create your first order in minutes with the OFFER-HUB Orchestrator API.
+order: 11
+section: Guides
+---
+
+This guide walks through your first API calls with OFFER-HUB Orchestrator. You will bootstrap API keys, create users, create an order, and see the escrow step.
+
+<Callout type="tip">
+  Complete [Installation](/docs/installation) first and keep your API key ready.
+</Callout>
+
+## Prerequisites
+
+- A running Orchestrator instance (`http://localhost:4000` or your own deployment)
+- A scoped API key (`ohk_live_...`) for your marketplace backend
+
+## Step 1 — Bootstrap API keys
+
+If you have not created keys yet, set `OFFERHUB_MASTER_KEY=your-master-key` in the Orchestrator environment. Use it once to create the first API key with the `support` scope:
+
+```bash
+curl -X POST "http://localhost:4000/api/v1/auth/api-keys" \
+  -H "Authorization: Bearer your-master-key" \
+  -H "Content-Type: application/json" \
+  -d '{"name": "Bootstrap support key", "scopes": ["support"]}'
+```
+
+Then create a `read`/`write` key for your marketplace backend:
+
+```bash
+curl -X POST "http://localhost:4000/api/v1/auth/api-keys" \
+  -H "Authorization: Bearer ohk_live_your_support_key" \
+  -H "Content-Type: application/json" \
+  -d '{"name": "Marketplace backend", "scopes": ["read", "write"]}'
+```
+
+Use the returned `data.key` as your API key. You can also exchange a key for a 1-hour `ohk_tok_...` token with `POST /api/v1/auth/api-keys/{id}/token`.
+
+## Step 2 — Create users
+
+Create a buyer and a seller. IDs use a prefix plus 32 random characters.
+
+<CodeTabs
+  label="Create a user"
+  tabs={[
+    {
+      id: "curl",
+      label: "cURL",
+      language: "bash",
+      code: `curl -X POST "http://localhost:4000/api/v1/users" \\
+  -H "Authorization: Bearer ohk_live_your_api_key_here" \\
+  -H "Content-Type: application/json" \\
+  -d '{
+    "externalUserId": "your-buyer-123",
+    "email": "buyer@example.com",
+    "type": "BUYER"
+  }'`,
+    },
+    {
+      id: "typescript",
+      label: "TypeScript",
+      language: "typescript",
+      code: `import { OfferHubSDK } from "@offerhub/sdk";
+
+const sdk = new OfferHubSDK({
+  apiUrl: process.env.OFFERHUB_API_URL!,
+  apiKey: process.env.OFFERHUB_API_KEY!,
+});
+
+const buyer = await sdk.users.create({
+  externalUserId: "your-buyer-123",
+  email: "buyer@example.com",
+  type: "BUYER",
+});`,
+    },
+  ]}
+/>
+
+The response uses the success envelope:
+
+```json
+{
+  "data": {
+    "id": "usr_a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6",
+    "externalUserId": "your-buyer-123",
+    "email": "buyer@example.com",
+    "type": "BUYER",
+    "status": "ACTIVE"
+  }
+}
+```
+
+## Step 3 — Create an order
+
+Create an order between the buyer and seller. `POST /orders` supports `Idempotency-Key`.
+
+```bash
+curl -X POST "http://localhost:4000/api/v1/orders" \
+  -H "Authorization: Bearer ohk_live_your_api_key_here" \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: 550e8400-e29b-41d4-a716-446655440000" \
+  -d '{
+    "buyerId": "usr_your_buyer_id",
+    "sellerId": "usr_your_seller_id",
+    "amount": "50.00",
+    "currency": "USD",
+    "title": "Logo Design",
+    "description": "Design a logo for my startup"
+  }'
+```
+
+The order starts in `ORDER_CREATED`.
+
+## Step 4 — Prepare and submit the escrow
+
+The Orchestrator coordinates a Trustless Work escrow in USDC.
+
+1. Reserve funds and prepare the escrow.
+2. The buyer signs the unsigned transaction in their Stellar wallet (Stellar Wallets Kit: Freighter/Varial, Lobstr, or xBull).
+3. Your backend submits the signed transaction with `POST /orders/:id/escrow/submit` and an `Idempotency-Key`.
+
+```http
+POST /api/v1/orders/ord_your_order_id/escrow/submit
+Authorization: Bearer ohk_live_your_api_key_here
+Idempotency-Key: 550e8400-e29b-41d4-a716-446655440001
+```
+
+The order moves through `FUNDS_RESERVED`, `ESCROW_CREATING`, `ESCROW_FUNDING`, `ESCROW_FUNDED`, and `IN_PROGRESS`.
+
+<Callout type="note">
+  The server never signs for the user. Use the `@offerhub/sdk` 3.0.0 types for the exact request fields of the escrow resource.
+</Callout>
+
+## Step 5 — Settle the order
+
+When the buyer approves the work, release the funds:
+
+```http
+POST /api/v1/orders/ord_your_order_id/resolution/release
+Authorization: Bearer ohk_live_your_api_key_here
+```
+
+The order moves to `RELEASED` and then `CLOSED`.
+
+If the buyer and seller disagree, open a dispute with `POST /orders/{orderId}/resolution/dispute`. Reasons are `NOT_DELIVERED`, `QUALITY_ISSUE`, or `OTHER`. The dispute moves `OPEN` → `UNDER_REVIEW` → `RESOLVED`, with an outcome of `FULL_RELEASE`, `FULL_REFUND`, or `SPLIT`.
+
+## Step 6 — Use the TypeScript SDK
+
+The same support with `@offerhub/sdk` 3.0.0:
+
+```typescript
+import { OfferHubSDK } from "@offerhub/sdk";
+
+const sdk = new OfferHubSDK({
+  apiUrl: process.env.OFFERHUB_API_URL!,
+  apiKey: process.env.OFFERHUB_API_KEY!,
+});
+
+const buyer = await sdk.users.create({
+  externalUserId: "buyer-123",
+  email: "buyer@example.com",
+  type: "BUYER",
+});
+
+const seller = await sdk.users.create({
+  externalUserId: "seller-456",
+  email: "seller@example.com",
+  type: "SELLER",
+});
+
+const order = await sdk.withIdempotencyKey(
+  "550e8400-e29b-41d4-a716-446655440000"
+).orders.create({
+  buyerId: buyer.id,
+  sellerId: seller.id,
+  amount: "50.00",
+  currency: "USD",
+  title: "Logo Design",
+});
+
+// User-scoped calls use the 7-day user session JWT.
+const userSdk = sdk.asUser("your-user-session-jwt");
+```
+
+## API conventions
+
+- IDs use a prefix plus 32 random characters, not UUIDs.
+- Success responses use `{ data, meta? }`.
+- Errors use `{ error: { code, message, details? } }`.
+- `Idempotency-Key` is supported on `POST /orders`, `POST /orders/:id/escrow/submit`, and `POST /orders/:orderId/payout/submit`.
+
+## Next Steps
+
+- [Orders Guide](/docs/guide/orders) — Order lifecycle
+- [Escrow Guide](/docs/guide/escrow) — Escrow flow
+- [Build Your First Marketplace](/docs/guide/build-your-first-marketplace) — Full tutorial
+- [SDK Quick Start](/docs/sdk/quick-start) — SDK resources and credentials
+- [API Reference](/docs/api-reference/overview) — All endpoints

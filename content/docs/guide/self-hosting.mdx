@@ -1,0 +1,263 @@
+---
+title: Self-Hosting
+description: Deploy OFFER-HUB Orchestrator on your own infrastructure, select the Stellar network, and bootstrap scoped API keys.
+order: 25
+section: Guides
+---
+
+Run OFFER-HUB Orchestrator on your own infrastructure. You control the data, uptime, and configuration, and your marketplace connects to the Orchestrator through the REST API or the SDK.
+
+<Callout type="tip">
+  Review [Configuration](/docs/configuration) for the full environment variable reference before you deploy.
+</Callout>
+
+## Prerequisites
+
+- **Docker** and **Docker Compose**
+- **PostgreSQL** for persistent data
+- **Redis** for rate limiting, idempotency, and background jobs
+- A **Trustless Work** account for escrow
+- A **BlindPay** account for bank payouts in the 4 supported corridors
+- A **Stellar RPC** endpoint for the network you select
+- A domain name with HTTPS for production
+
+## Architecture
+
+```mermaid
+flowchart LR
+    Market["Marketplace backend<br/>and user wallets"]
+    API["Orchestrator API"]
+    Postgres["PostgreSQL"]
+    Redis["Redis"]
+    RPC["Stellar RPC"]
+    TW["Trustless Work"]
+    BP["BlindPay"]
+
+    Market -->|REST / SDK| API
+    API --> Postgres
+    API --> Redis
+    API -->|Chain reads| RPC
+    API -->|Escrow API and webhooks| TW
+    API -->|Payout API and webhooks| BP
+```
+
+The Orchestrator stores orders, balances, disputes, and audit records in PostgreSQL. Redis stores queue state and idempotency keys. Stellar RPC is used for chain reads. Escrow contracts are Trustless Work Soroban contracts, and bank payouts use BlindPay.
+
+## Docker setup
+
+Create a deployment directory:
+
+<CommandLine>mkdir offer-hub-deploy && cd offer-hub-deploy</CommandLine>
+
+Create a `docker-compose.yml` for the infrastructure services:
+
+```yaml
+services:
+  postgres:
+    image: postgres:15-alpine
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_USER: offerhub
+      POSTGRES_PASSWORD: your-postgres-password
+      POSTGRES_DB: offerhub_db
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U offerhub"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+  redis_data:
+```
+
+<Callout type="warning">
+  Replace the placeholder password with a secret from your secrets manager. Do not commit a real password in this file.
+</Callout>
+
+### Build and run the API
+
+Clone the starter shell and build the API:
+
+<CommandLine>git clone https://github.com/OFFER-HUB/OFFER-HUB.git && cd OFFER-HUB</CommandLine>
+
+<CommandLine>npm ci && npm run build && npm start -w @offerhub/api</CommandLine>
+
+You can use managed PostgreSQL and Redis services instead of the containers. Keep the same variable names.
+
+## Environment variables
+
+Create a `.env` file with placeholder values:
+
+```env
+# Server
+NODE_ENV=production
+PORT=4000
+
+# Database
+DATABASE_URL=your-postgres-connection-string
+DIRECT_URL=your-direct-postgres-connection-string
+
+# Redis
+REDIS_URL=your-redis-connection-string
+
+# Authentication
+OFFERHUB_MASTER_KEY=your-master-key
+OFFERHUB_JWT_SECRET=your-jwt-secret
+
+# Trustless Work
+TRUSTLESS_API_KEY=your-trustless-api-key
+TRUSTLESS_WEBHOOK_SECRET=your-trustless-webhook-secret
+TRUSTLESS_API_URL=https://your-trustless-api-url.example.com
+
+# Stellar
+STELLAR_NETWORK=testnet
+STELLAR_USDC_ASSET_CODE=USDC
+STELLAR_USDC_ISSUER=your-usdc-issuer
+```
+
+<Callout type="danger">
+  Never commit your `.env` file. Store every credential in a secrets manager.
+</Callout>
+
+## Network selection
+
+The Orchestrator reads Stellar state through **Stellar RPC**. Select the network with `STELLAR_NETWORK`:
+
+| Setting | Testnet public sandbox | Mainnet live |
+| --- | --- | --- |
+| `STELLAR_NETWORK` | `testnet` | `mainnet` |
+| `STELLAR_USDC_ISSUER` | USDC issuer for testnet | USDC issuer for mainnet — set it explicitly |
+| Use | Development, testing, sandbox features | Live payments |
+
+<Callout type="note">
+  Invisible wallets and **Claim your wallet** (90 days) are available in the testnet sandbox only. On mainnet, users sign transactions in their own Stellar wallet through Stellar Wallets Kit (Freighter/Varial, Lobstr, xBull).
+</Callout>
+
+## Bootstrap API keys
+
+The operator sets a master key, uses it once to create the first API key with the `support` scope, then creates read/write keys for the marketplace backend.
+
+1. Set the master key:
+
+   ```env
+   OFFERHUB_MASTER_KEY=your-master-key
+   ```
+
+2. Start the API and use the master key once to create the first API key:
+
+   ```bash
+   curl -X POST "http://localhost:4000/api/v1/auth/api-keys" \
+     -H "Authorization: Bearer your-master-key" \
+     -H "Content-Type: application/json" \
+     -d '{"name": "Bootstrap support key", "scopes": ["support"]}'
+   ```
+
+   Save `data.key` from the response. It is shown once.
+
+3. Use the support-scoped key to create a scoped key for the marketplace backend:
+
+   ```bash
+   curl -X POST "http://localhost:4000/api/v1/auth/api-keys" \
+     -H "Authorization: Bearer ohk_live_your_support_key" \
+     -H "Content-Type: application/json" \
+     -d '{"name": "Marketplace backend", "scopes": ["read", "write"]}'
+   ```
+
+4. Exchange a key for a 1-hour `ohk_tok_...` token when a short-lived credential is needed:
+
+   ```bash
+   curl -X POST "http://localhost:4000/api/v1/auth/api-keys/your_api_key_id/token" \
+     -H "Authorization: Bearer ohk_live_your_write_key"
+   ```
+
+<Callout type="warning">
+  Use the master key only for the first API key. Do not put the master key in application code or client code.
+</Callout>
+
+## Register webhooks
+
+Register the public HTTPS URLs of your Orchestrator with each provider:
+
+- **Trustless Work** — escrow events. Verify signatures with `TRUSTLESS_WEBHOOK_SECRET`.
+- **BlindPay** — payout events for released orders in Brazil (`BR`), Mexico (`MX`), Argentina (`AR`), and Colombia (`CO`).
+
+Use your own deployment's public hostname. This guide does not prescribe a hostname.
+
+## Database migrations
+
+Apply migrations before the first launch and after pulling a new revision:
+
+<CommandLine>npm run prisma:generate && npx prisma migrate deploy --schema packages/database/prisma/schema.prisma</CommandLine>
+
+See the [Data Model](/docs/guide/data-model) reference for the tables, fields, and relationships created by migrations.
+
+<Callout type="warning">
+  Back up your database before you run migrations in production.
+</Callout>
+
+## Health checks
+
+<CommandLine>curl http://localhost:4000/api/v1/health</CommandLine>
+
+The health response reports the status of the API and its dependencies. Point your uptime monitor at this endpoint and alert on non-200 responses.
+
+## Background jobs
+
+The Orchestrator processes background work with BullMQ queues:
+
+| Queue | Purpose |
+| --- | --- |
+| `webhooks` | Process inbound Trustless Work and BlindPay webhooks |
+| `reconciliation` | Re-check escrow and payout state |
+| `notifications` | Deliver outbound notifications |
+| `dead-letter-queue` | Keep jobs that exhausted their retries for inspection |
+
+See [Background Jobs](/docs/guide/background-jobs) for operational details.
+
+## Updates and rollback
+
+1. Back up the database.
+2. Pull the latest source.
+3. Run migrations.
+4. Rebuild and restart the API.
+5. Verify `GET /api/v1/health`.
+
+To roll back, check out a known-good commit, rebuild the API, and restart it.
+
+## Security checklist
+
+- [ ] `NODE_ENV=production` is set
+- [ ] `OFFERHUB_JWT_SECRET` is a strong, unique secret
+- [ ] `OFFERHUB_MASTER_KEY` is stored outside the repository and used only for bootstrap
+- [ ] `STELLAR_NETWORK` matches the deployment target (`mainnet` for production)
+- [ ] `STELLAR_USDC_ISSUER` is set explicitly for the selected network
+- [ ] Database and Redis use TLS and are not publicly reachable
+- [ ] HTTPS is enabled with valid certificates
+- [ ] Trustless Work and BlindPay webhooks are registered and reachable
+- [ ] `.env` is not committed to version control
+
+## Next Steps
+
+- [Configuration](/docs/configuration) — Full environment variable reference
+- [Quick Start](/docs/guide/quick-start) — Make your first authenticated call
+- [Background Jobs](/docs/guide/background-jobs) — Queues, reconciliation, and failed jobs
+- [Troubleshooting](/docs/guide/troubleshooting) — Common failures and fixes
+- [API Reference](/docs/api-reference/overview) — Explore all endpoints

@@ -1,0 +1,56 @@
+﻿---
+title: SDK Configuration
+description: Configure @offerhub/sdk 3.0.0 for API-key and user-session access.
+order: 35
+section: SDK
+---
+
+Configure the TypeScript SDK once per server process. Use the API key on your backend, and use `sdk.asUser(token)` for user-session requests.
+
+## `OfferHubSDK` constructor
+
+```typescript
+import { OfferHubSDK } from "@offerhub/sdk";
+
+const sdk = new OfferHubSDK({
+  apiUrl: process.env.OFFERHUB_API_URL!,
+  apiKey: process.env.OFFERHUB_API_KEY!,
+});
+```
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `apiUrl` | `string` | Yes | Base URL of your OFFER-HUB Orchestrator instance. |
+| `apiKey` | `string` | Yes | Marketplace API key (`ohk_live_...`). Keep server-side only. |
+
+<Callout type="warning">
+  Never expose `ohk_live_...` keys in browser or mobile code. The API key stays in your marketplace backend.
+</Callout>
+
+## User sessions
+
+Wallet sign-in and email/password sign-in return the same 7-day session JWT. Use it as a user-scoped SDK:
+
+```typescript
+const session = await sdk.auth.walletVerify({
+  /* see @offerhub/sdk 3.0.0 types */
+});
+
+const userSdk = sdk.asUser(session.token);
+const wallet = await userSdk.wallet.get();
+```
+
+## Token handling
+
+The SDK handles the 1-hour API token lifecycle for API-key flows (`ohk_tok_...` cached and re-minted automatically). For user flows, manage the 7-day session JWT securely and clear it on sign-out.
+
+## Resources
+
+The 3.0.0 SDK exposes the `auth`, `users`, and `wallet` resources used by this guide set. See the published SDK types for the full surface.
+
+## Related documentation
+
+- [Authentication & Scopes](/docs/api-reference/authentication)
+- [Auth Endpoints](/docs/api-reference/auth)
+- [SDK Users](/docs/sdk/users)
+- [SDK Wallet](/docs/sdk/wallet)

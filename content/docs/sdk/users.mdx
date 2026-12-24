@@ -1,0 +1,57 @@
+﻿---
+title: SDK Users (sdk.users)
+description: TypeScript SDK reference for creating marketplace users with @offerhub/sdk 3.0.0.
+order: 31
+section: SDK
+---
+
+The `sdk.users` resource creates marketplace users. Use an API-key authenticated SDK instance on your backend.
+
+<Callout type="note">
+  This reference documents `@offerhub/sdk` 3.0.0. For exact field names and types, use the published SDK type definitions.
+</Callout>
+
+## Resource overview
+
+| Method | HTTP route | Auth | Description |
+| --- | --- | --- | --- |
+| `sdk.users.create()` | `POST /api/v1/users` | `write` scope (API key/token) | Creates a marketplace user |
+
+## `create`
+
+Creates a user with type `BUYER`, `SELLER`, or `BOTH`.
+
+```typescript
+import { OfferHubSDK } from "@offerhub/sdk";
+
+const sdk = new OfferHubSDK({
+  apiUrl: process.env.OFFERHUB_API_URL!,
+  apiKey: process.env.OFFERHUB_API_KEY!,
+});
+
+const user = await sdk.users.create({
+  externalUserId: "user_123",
+  email: "buyer@example.com",
+  type: "BUYER",
+});
+
+console.log(user.id);
+```
+
+### Parameters
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `type` | `"BUYER" \| "SELLER" \| "BOTH"` | No | User role. Default: `BOTH` (per API behavior). |
+| `email` | `string` | No | User email address. |
+| `externalUserId` | `string` | No | Your external user identifier. |
+
+### Result
+
+Returns the created user record. At minimum, expect `id` and `type`; see `@offerhub/sdk` 3.0.0 types for the full shape.
+
+## Related resources
+
+- [Auth Endpoints](/docs/api-reference/auth)
+- [Users Endpoints](/docs/api-reference/users)
+- [SDK Configuration](/docs/sdk/configuration)
